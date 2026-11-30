@@ -1,0 +1,384 @@
+import React, { useEffect, useMemo, useState } from "react";
+import DOMPurify from "dompurify";
+import {
+  ArrowLeftRight,
+  Download,
+  FileEdit,
+  Flag,
+  Forward,
+  Mail,
+  Moon,
+  Paperclip,
+  Pin,
+  Reply,
+  ReplyAll,
+  Shield,
+  Sun,
+  Trash2,
+} from "lucide-react";
+import type { AttachmentMeta, MessageDetail } from "../types/mail";
+import {
+  colorForString,
+  formatBytes,
+  formatFullDate,
+  getInitials,
+} from "../utils/format";
+
+interface ReadingPaneProps {
+  message: MessageDetail | null;
+  theme: string;
+  isDraft: boolean;
+  isInbox: boolean;
+  blockRemoteImages: boolean;
+  onReply: (detail: MessageDetail) => void;
+  onReplyAll: (detail: MessageDetail) => void;
+  onForward: (detail: MessageDetail) => void;
+  onEditDraft: (detail: MessageDetail) => void;
+  onToggleFocused: (detail: MessageDetail) => void;
+  onDelete: (detail: MessageDetail) => void;
+  onToggleFlag: (detail: MessageDetail) => void;
+  onTogglePin: (detail: MessageDetail) => void;
+  onDownloadAttachment: (att: AttachmentMeta) => void;
+}
+
+export const ReadingPane: React.FC<ReadingPaneProps> = ({
+  message,
+  theme,
+  isDraft,
+  isInbox,
+  blockRemoteImages,
+  onReply,
+  onReplyAll,
+  onForward,
+  onEditDraft,
+  onToggleFocused,
+  onDelete,
+  onToggleFlag,
+  onTogglePin,
+  onDownloadAttachment,
+}) => {
+  const [allowImagesForThisMsg, setAllowImagesForThisMsg] = useState(false);
+  const [forceLightPaper, setForceLightPaper] = useState(false);
+
+  useEffect(() => {
+    setAllowImagesForThisMsg(false);
+    setForceLightPaper(false);
+  }, [message?.summary.id]);
+
+  const useDarkPaper = theme === "dark" && !forceLightPaper;
+
+  const { safeSrcDoc, hasBlockedImages } = useMemo(() => {
+    if (!message) {
+      return { safeSrcDoc: "", hasBlockedImages: false };
+    }
+    const rawHtml =
+      message.bodyHtml && message.bodyHtml.trim().length > 0
+        ? message.bodyHtml
+        : `<pre style="font-family:'Segoe UI',system-ui,sans-serif;white-space:pre-wrap;margin:0;">${message.bodyText
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")}</pre>`;
+
+    let clean = DOMPurify.sanitize(rawHtml, {
+      USE_PROFILES: { html: true },
+      FORBID_TAGS: ["script", "iframe", "object", "embed", "form"],
+      FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover"],
+    });
+
+    let blocked = false;
+    if (blockRemoteImages && !allowImagesForThisMsg) {
+      const remoteImgRegex = /(<img\b[^>]*?)\bsrc\s*=\s*(["'])(https?:\/\/[^"']+)\2/gi;
+      if (remoteImgRegex.test(clean)) {
+        blocked = true;
+        clean = clean.replace(
+          remoteImgRegex,
+          '$1 data-blocked-src="$3" alt="[Remote image blocked]"'
+        );
+      }
+    }
+
+    const darkCss = useDarkPaper
+      ? `
+  body {
+    color: #EAEAEA;
+    background: #1F1F1F;
+  }
+  a { color: #62ABF5; }
+  blockquote {
+    border-left-color: #479EF5;
+    color: #BDBDBD;
+    background: #292929 !important;
+  }
+  table, th, td {
+    border-color: #3D3D3D !important;
+  }
+  tr {
+    background: transparent !important;
+  }
+  code {
+    background: #2D2D2D;
+    padding: 1px 4px;
+    border-radius: 3px;
+  }
+`
+      : `
+  body {
+    color: #242424;
+    background: #ffffff;
+  }
+  a { color: #0F6CBD; }
+  blockquote {
+    border-left-color: #D1D1D1;
+    color: #555;
+  }
+`;
+
+    const doc = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<base target="_blank" />
+<style>
+  body {
+    margin: 20px 24px;
+    font-family: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+    font-size: 14px;
+    line-height: 1.6;
+    word-break: break-word;
+  }
+  img { max-width: 100%; height: auto; }
+  blockquote {
+    border-left: 3px solid #D1D1D1;
+    margin: 12px 0;
+    padding-left: 12px;
+  }
+  pre { overflow-x: auto; }
+  ${darkCss}
+</style>
+</head>
+<body>${clean}</body>
+</html>`;
+    return { safeSrcDoc: doc, hasBlockedImages: blocked };
+  }, [message, blockRemoteImages, allowImagesForThisMsg, useDarkPaper]);
+
+  if (!message) {
+    return (
+      <section className="reading-pane" aria-label="Reading pane">
+        <div className="reading-empty">
+          <Mail size={44} strokeWidth={1.3} opacity={0.45} />
+          <div style={{ fontSize: 15, fontWeight: 600, color: "var(--fg-secondary)" }}>
+            Select an item to read
+          </div>
+          <div style={{ fontSize: 12.5 }}>
+            Nothing is selected. Click any message in the list or press <strong>N</strong> to compose.
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  const s = message.summary;
+
+  return (
+    <section className="reading-pane" aria-label="Reading pane">
+      <div className="reading-header">
+        <div className="reading-subject-row">
+          <div>
+            <h2 className="reading-subject">{s.subject}</h2>
+            {s.categories.length > 0 && (
+              <div style={{ marginTop: 6 }}>
+                {s.categories.map((cat) => (
+                  <span key={cat} className="category-chip">
+                    {cat}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="reading-actions-bar">
+            {isDraft && (
+              <button
+                className="btn-primary"
+                style={{ height: 28, fontSize: 12, padding: "0 10px" }}
+                onClick={() => onEditDraft(message)}
+                title="Continue editing draft"
+              >
+                <FileEdit size={13} />
+                Edit draft
+              </button>
+            )}
+            {isInbox && (
+              <button
+                className="ribbon-btn"
+                onClick={() => onToggleFocused(message)}
+                title={s.isFocused ? "Move to Other" : "Move to Focused"}
+                style={{ fontSize: 12 }}
+              >
+                <ArrowLeftRight size={14} />
+                {s.isFocused ? "Move to Other" : "Move to Focused"}
+              </button>
+            )}
+            {theme === "dark" && (
+              <button
+                className="ribbon-btn"
+                onClick={() => setForceLightPaper((v) => !v)}
+                title={
+                  useDarkPaper
+                    ? "View message with light background"
+                    : "View message with dark background"
+                }
+              >
+                {useDarkPaper ? <Sun size={15} /> : <Moon size={15} />}
+              </button>
+            )}
+            <button
+              className="ribbon-btn"
+              onClick={() => onTogglePin(message)}
+              title="Pin"
+              style={s.isPinned ? { color: "var(--brand)" } : undefined}
+            >
+              <Pin size={15} />
+            </button>
+            <button
+              className="ribbon-btn"
+              onClick={() => onToggleFlag(message)}
+              title="Flag"
+              style={s.isFlagged ? { color: "var(--flag)" } : undefined}
+            >
+              <Flag size={15} />
+            </button>
+            <button
+              className="ribbon-btn"
+              onClick={() => onDelete(message)}
+              title="Delete"
+            >
+              <Trash2 size={15} />
+            </button>
+          </div>
+        </div>
+
+        <div className="reading-sender-bar">
+          <div className="reading-sender-left">
+            <div
+              className="message-avatar"
+              style={{
+                width: 38,
+                height: 38,
+                fontSize: 13,
+                background: colorForString(s.fromEmail || s.fromName),
+              }}
+            >
+              {getInitials(s.fromName || s.fromEmail)}
+            </div>
+            <div className="reading-sender-meta">
+              <div>
+                <span className="reading-sender-name">{s.fromName || s.fromEmail}</span>
+                <span className="reading-sender-email">&lt;{s.fromEmail}&gt;</span>
+              </div>
+              <div className="reading-recipients">
+                To:{" "}
+                {s.to.length > 0
+                  ? s.to.map((r) => r.name || r.email).join(", ")
+                  : "Undisclosed recipients"}
+                {message.cc.length > 0 && (
+                  <> · Cc: {message.cc.map((r) => r.name || r.email).join(", ")}</>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ textAlign: "right", flexShrink: 0 }}>
+            <div style={{ fontSize: 12, color: "var(--fg-secondary)", marginBottom: 4 }}>
+              {formatFullDate(s.dateIso)}
+            </div>
+            <div className="reading-actions-bar">
+              <button className="ribbon-btn" onClick={() => onReply(message)} title="Reply">
+                <Reply size={14} />
+              </button>
+              <button
+                className="ribbon-btn"
+                onClick={() => onReplyAll(message)}
+                title="Reply all"
+              >
+                <ReplyAll size={14} />
+              </button>
+              <button className="ribbon-btn" onClick={() => onForward(message)} title="Forward">
+                <Forward size={14} />
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {hasBlockedImages && (
+        <div className="privacy-banner">
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <Shield size={15} color="var(--brand)" />
+            <span>External images were blocked to protect your privacy.</span>
+          </div>
+          <button
+            className="btn-secondary"
+            style={{ height: 26, fontSize: 12 }}
+            onClick={() => setAllowImagesForThisMsg(true)}
+          >
+            Load images
+          </button>
+        </div>
+      )}
+
+      {message.attachments.length > 0 && (
+        <div className="attachments-bar">
+          {message.attachments.map((att) => (
+            <button
+              key={att.id}
+              className="attachment-chip"
+              onClick={() => onDownloadAttachment(att)}
+              title={`Download ${att.filename}`}
+            >
+              <Paperclip size={13} color="var(--brand)" />
+              <span style={{ fontWeight: 500 }}>{att.filename}</span>
+              <span style={{ color: "var(--fg-muted)" }}>({formatBytes(att.sizeBytes)})</span>
+              <Download size={13} color="var(--fg-secondary)" />
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div
+        className="reading-body-wrap"
+        style={{ background: useDarkPaper ? "#1F1F1F" : "#FFFFFF" }}
+      >
+        <iframe
+          className="reading-iframe"
+          title="Email content"
+          sandbox="allow-popups allow-popups-to-escape-sandbox"
+          srcDoc={safeSrcDoc}
+        />
+      </div>
+
+      <div className="reading-quick-reply">
+        {isDraft ? (
+          <button className="btn-primary" onClick={() => onEditDraft(message)}>
+            <FileEdit size={14} />
+            Continue editing draft
+          </button>
+        ) : (
+          <>
+            <button className="btn-secondary" onClick={() => onReply(message)}>
+              <Reply size={14} />
+              Reply
+            </button>
+            <button className="btn-secondary" onClick={() => onReplyAll(message)}>
+              <ReplyAll size={14} />
+              Reply all
+            </button>
+            <button className="btn-secondary" onClick={() => onForward(message)}>
+              <Forward size={14} />
+              Forward
+            </button>
+          </>
+        )}
+      </div>
+    </section>
+  );
+};
