@@ -12,6 +12,23 @@ use uuid::Uuid;
 
 pub const OAUTH_REDIRECT_URI: &str = "http://127.0.0.1:42813/oauth/callback";
 
+const BUNDLED_MICROSOFT_CLIENT_ID: &str = match option_env!("HORIZON_MICROSOFT_CLIENT_ID") {
+    Some(v) => v,
+    None => "",
+};
+const BUNDLED_MICROSOFT_TENANT_ID: &str = match option_env!("HORIZON_MICROSOFT_TENANT_ID") {
+    Some(v) => v,
+    None => "common",
+};
+const BUNDLED_GOOGLE_CLIENT_ID: &str = match option_env!("HORIZON_GOOGLE_CLIENT_ID") {
+    Some(v) => v,
+    None => "",
+};
+const BUNDLED_GOOGLE_CLIENT_SECRET: &str = match option_env!("HORIZON_GOOGLE_CLIENT_SECRET") {
+    Some(v) => v,
+    None => "",
+};
+
 pub struct Database {
     pub conn: Mutex<Connection>,
 }
@@ -166,6 +183,21 @@ impl Database {
             conn.query_row("SELECT value FROM settings WHERE key = ?1", [k], |r| r.get(0))
                 .unwrap_or_else(|_| default.to_string())
         };
+        let get_non_empty = |k: &str, default: &str| -> String {
+            let val: String = conn
+                .query_row("SELECT value FROM settings WHERE key = ?1", [k], |r| r.get(0))
+                .unwrap_or_default();
+            if val.trim().is_empty() {
+                default.trim().to_string()
+            } else {
+                val
+            }
+        };
+        let default_tenant = if BUNDLED_MICROSOFT_TENANT_ID.trim().is_empty() {
+            "common"
+        } else {
+            BUNDLED_MICROSOFT_TENANT_ID.trim()
+        };
         Ok(AppSettings {
             theme: get_val("theme", "light"),
             reading_pane: get_val("reading_pane", "right"),
@@ -175,10 +207,10 @@ impl Database {
                 "<p style=\"color:#605E5C;font-size:13px;\">Best regards,<br/><strong>Alex Rivera</strong><br/>Sent from Horizon Mail</p>",
             ),
             auto_sync_minutes: get_val("auto_sync_minutes", "5").parse::<u32>().unwrap_or(5),
-            microsoft_client_id: get_val("microsoft_client_id", ""),
-            microsoft_tenant_id: get_val("microsoft_tenant_id", "common"),
-            google_client_id: get_val("google_client_id", ""),
-            google_client_secret: get_val("google_client_secret", ""),
+            microsoft_client_id: get_non_empty("microsoft_client_id", BUNDLED_MICROSOFT_CLIENT_ID),
+            microsoft_tenant_id: get_non_empty("microsoft_tenant_id", default_tenant),
+            google_client_id: get_non_empty("google_client_id", BUNDLED_GOOGLE_CLIENT_ID),
+            google_client_secret: get_non_empty("google_client_secret", BUNDLED_GOOGLE_CLIENT_SECRET),
             oauth_redirect_uri: OAUTH_REDIRECT_URI.to_string(),
         })
     }

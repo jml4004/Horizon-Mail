@@ -55,17 +55,29 @@ http://127.0.0.1:42813/oauth/callback
 ```
 
 ### Microsoft (Outlook.com / Hotmail / Microsoft 365)
-1. Go to the [Microsoft Entra admin center](https://entra.microsoft.com/) → **App registrations** → **New registration**.
-2. Choose **Accounts in any organizational directory and personal Microsoft accounts**.
+1. Go to the [Microsoft Entra admin center](https://entra.microsoft.com/) (or [Azure Portal App Registrations](https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade)) → **App registrations** → **New registration**.
+2. Choose **Accounts in any organizational directory and personal Microsoft accounts** (allows any Outlook.com, Hotmail, Live, or Microsoft 365 account).
 3. Under **Redirect URI**, choose **Public client/native (mobile & desktop)** and enter `http://127.0.0.1:42813/oauth/callback`.
-4. Under **API permissions**, add delegated permissions: `IMAP.AccessAsUser.All`, `SMTP.Send`, `offline_access`, `openid`, `profile`, `email`.
-5. Copy the **Application (client) ID**, open **Settings → OAuth 2.0** in Horizon Mail, paste it in, and click **Sign in with Microsoft** in **Add account**.
+4. Under **API permissions → Add a permission → Microsoft Graph → Delegated permissions**, add: `IMAP.AccessAsUser.All`, `SMTP.Send`, `offline_access`, `openid`, `profile`, `email`.
+5. Copy the **Application (client) ID**, open **Settings → OAuth 2.0** in Horizon Mail, paste it in (keep Tenant ID as `common`), click **Save changes**, and click **Sign in with Microsoft** in **Add account**.
 
 ### Google (Gmail)
-1. Go to [Google Cloud Console](https://console.cloud.google.com/) → **APIs & Services → Credentials** → **Create Credentials → OAuth client ID**.
-2. Choose **Desktop app** (loopback `http://127.0.0.1:42813/oauth/callback` is supported automatically for Desktop clients).
-3. Copy the **Client ID** and **Client Secret** into **Settings → OAuth 2.0** in Horizon Mail, then click **Sign in with Google** in **Add account**.
+1. Go to [Google Cloud Console](https://console.cloud.google.com/) and create/select a project.
+2. Go to **APIs & Services → Library**, search for **Gmail API**, and click **Enable**.
+3. Go to **Google Auth Platform → Overview → Get Started** (Audience: **External**).
+4. Under **Google Auth Platform → Audience**, either add Gmail addresses under **Test users** (up to 100) or save **Branding** (with your own domain) and click **Publish app** to allow any Gmail address.
+5. Under **Google Auth Platform → Clients → Create client**, choose **Desktop app** (loopback `http://127.0.0.1:42813/oauth/callback` is supported automatically).
+6. Copy the **Client ID** and **Client Secret** into **Settings → OAuth 2.0** in Horizon Mail, click **Save changes**, then click **Sign in with Google** in **Add account**.
    *(Alternatively, you can connect Gmail immediately with a Google App Password under **Add account → Google → Google App Password**.)*
+
+### Embedding OAuth Keys into Release Installers
+Never commit OAuth secrets directly into Git. Instead, supply them at build time via environment variables:
+- `HORIZON_MICROSOFT_CLIENT_ID`
+- `HORIZON_MICROSOFT_TENANT_ID` *(optional, defaults to `common`)*
+- `HORIZON_GOOGLE_CLIENT_ID`
+- `HORIZON_GOOGLE_CLIENT_SECRET`
+
+In GitHub Actions, add those names under **Repository → Settings → Secrets and variables → Actions → Repository secrets**. The [release workflow](.github/workflows/release.yml) embeds them automatically into every Windows, macOS, and Linux installer.
 
 ---
 

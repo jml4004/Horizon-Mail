@@ -75,6 +75,10 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HORIZON_MICROSOFT_CLIENT_ID: ${{ secrets.HORIZON_MICROSOFT_CLIENT_ID }}
+          HORIZON_MICROSOFT_TENANT_ID: ${{ secrets.HORIZON_MICROSOFT_TENANT_ID }}
+          HORIZON_GOOGLE_CLIENT_ID: ${{ secrets.HORIZON_GOOGLE_CLIENT_ID }}
+          HORIZON_GOOGLE_CLIENT_SECRET: ${{ secrets.HORIZON_GOOGLE_CLIENT_SECRET }}
         with:
           args: ${{ matrix.args }} -- --locked
           tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
