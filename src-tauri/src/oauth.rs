@@ -6,10 +6,28 @@ use rand::RngCore;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::error::Error as StdError;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use url::Url;
 use uuid::Uuid;
+
+fn format_error_chain(err: &dyn StdError) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut cur = err.source();
+    while let Some(src) = cur {
+        parts.push(src.to_string());
+        cur = src.source();
+    }
+    parts.join(" -> ")
+}
+
+fn build_http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("Failed initializing HTTP client: {}", format_error_chain(&e)))
+}
 
 pub struct OAuthProviderConfig {
     pub auth_url: String,
@@ -208,16 +226,19 @@ where
         .ok_or_else(|| "OAuth callback did not contain an authorization code.".to_string())?;
 
     let success_html = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n\
-        <html><body style='font-family:Segoe UI,system-ui,sans-serif;padding:48px;text-align:center;background:#F5F5F5;'>\
+        <html><body style='font-family:Segoe UI,system-ui,sans-serif;padding:48px 24px;text-align:center;background:#F5F5F5;'>\
         <div style='max-width:420px;margin:0 auto;background:#fff;padding:32px;border-radius:10px;box-shadow:0 4px 18px rgba(0,0,0,0.08);'>\
         <h2 style='color:#0F6CBD;margin-top:0;'>Sign-in complete</h2>\
-        <p style='color:#424242;'>Your account is being connected to <strong>Horizon Mail</strong>.</p>\
+        <p style='color:#424242;'>Switch back to <strong>Horizon Mail</strong> to finish connecting your account.</p>\
         <p style='color:#707070;font-size:13px;'>You can close this browser tab now.</p>\
         </div></body></html>";
     let _ = socket.write_all(success_html.as_bytes()).await;
     let _ = socket.shutdown().await;
 
-    // Exchange authorization code for access + refresh tokens
+    // Exchange authorization code for access + refresh tokens.
+    // On Android, the app is momentarily backgrounded while Chrome shows the callback page,
+    // and Android 12+ may temporarily block outbound sockets until the user switches back.
+    // Retry briefly so the token exchange completes smoothly once foregrounded.
     let mut form: Vec<(&str, String)> = vec![
         ("client_id", client_id),
         ("grant_type", "authorization_code".to_string()),
@@ -234,13 +255,24 @@ where
         form.push(("client_secret", secret.to_string()));
     }
 
-    let http = reqwest::Client::new();
-    let resp = http
-        .post(&cfg.token_url)
-        .form(&form)
-        .send()
-        .await
-        .map_err(|e| format!("Token request failed: {e}"))?;
+    let http = build_http_client()?;
+    let mut last_err = String::new();
+    let mut resp_opt = None;
+    for attempt in 0..12 {
+        match http.post(&cfg.token_url).form(&form).send().await {
+            Ok(r) => {
+                resp_opt = Some(r);
+                break;
+            }
+            Err(e) => {
+                last_err = format_error_chain(&e);
+                if attempt < 11 {
+                    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                }
+            }
+        }
+    }
+    let resp = resp_opt.ok_or_else(|| format!("Token request failed: {last_err}"))?;
 
     if !resp.status().is_success() {
         let body = resp.text().await.unwrap_or_default();
@@ -363,13 +395,13 @@ pub async fn ensure_valid_access_token(
         form.push(("client_secret", secret));
     }
 
-    let http = reqwest::Client::new();
+    let http = build_http_client()?;
     let resp = http
         .post(&cfg.token_url)
         .form(&form)
         .send()
         .await
-        .map_err(|e| format!("OAuth token refresh network error: {e}"))?;
+        .map_err(|e| format!("OAuth token refresh network error: {}", format_error_chain(&e)))?;
 
     if !resp.status().is_success() {
         let body = resp.text().await.unwrap_or_default();

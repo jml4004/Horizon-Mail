@@ -146,9 +146,15 @@ jobs:
           import pathlib
           p = pathlib.Path("src-tauri/gen/android/app/src/main/AndroidManifest.xml")
           txt = p.read_text()
+          for perm in [
+              "android.permission.INTERNET",
+              "android.permission.ACCESS_NETWORK_STATE",
+          ]:
+              if perm not in txt:
+                  txt = txt.replace("<application", f"<uses-permission android:name=\"{perm}\" />\n    <application", 1)
           if "usesCleartextTraffic" not in txt:
               txt = txt.replace("<application", "<application\n        android:usesCleartextTraffic=\"true\"", 1)
-              p.write_text(txt)
+          p.write_text(txt)
           '
 
       - name: Build Android APK (ARM64)
