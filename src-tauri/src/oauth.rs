@@ -7,6 +7,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::error::Error as StdError;
+use std::net::{IpAddr, Ipv4Addr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use url::Url;
@@ -22,9 +23,15 @@ fn format_error_chain(err: &dyn StdError) -> String {
     parts.join(" -> ")
 }
 
-fn build_http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
+fn build_http_client(force_ipv4: bool) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .connect_timeout(std::time::Duration::from_secs(8))
+        .pool_max_idle_per_host(0);
+    if force_ipv4 {
+        builder = builder.local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+    }
+    builder
         .build()
         .map_err(|e| format!("Failed initializing HTTP client: {}", format_error_chain(&e)))
 }
@@ -255,20 +262,22 @@ where
         form.push(("client_secret", secret.to_string()));
     }
 
-    let http = build_http_client()?;
     let mut last_err = String::new();
     let mut resp_opt = None;
-    for attempt in 0..12 {
+    let exchange_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut attempt = 0u32;
+    while tokio::time::Instant::now() < exchange_deadline {
+        let force_ipv4 = attempt % 2 == 1;
+        let http = build_http_client(force_ipv4)?;
         match http.post(&cfg.token_url).form(&form).send().await {
             Ok(r) => {
                 resp_opt = Some(r);
                 break;
             }
             Err(e) => {
-                last_err = format_error_chain(&e);
-                if attempt < 11 {
-                    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-                }
+                last_err = format!("{} [debug: {:?}]", format_error_chain(&e), e);
+                attempt += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
             }
         }
     }
@@ -297,19 +306,21 @@ where
     }
 
     if email.is_empty() && input.provider == "google" {
-        if let Ok(ui_resp) = http
-            .get("https://www.googleapis.com/oauth2/v3/userinfo")
-            .bearer_auth(&tokens.access_token)
-            .send()
-            .await
-        {
-            if let Ok(json) = ui_resp.json::<serde_json::Value>().await {
-                if let Some(e) = json.get("email").and_then(|v| v.as_str()) {
-                    email = e.to_string();
-                }
-                if display_name.is_empty() {
-                    if let Some(n) = json.get("name").and_then(|v| v.as_str()) {
-                        display_name = n.to_string();
+        if let Ok(http) = build_http_client(false) {
+            if let Ok(ui_resp) = http
+                .get("https://www.googleapis.com/oauth2/v3/userinfo")
+                .bearer_auth(&tokens.access_token)
+                .send()
+                .await
+            {
+                if let Ok(json) = ui_resp.json::<serde_json::Value>().await {
+                    if let Some(e) = json.get("email").and_then(|v| v.as_str()) {
+                        email = e.to_string();
+                    }
+                    if display_name.is_empty() {
+                        if let Some(n) = json.get("name").and_then(|v| v.as_str()) {
+                            display_name = n.to_string();
+                        }
                     }
                 }
             }
@@ -395,7 +406,7 @@ pub async fn ensure_valid_access_token(
         form.push(("client_secret", secret));
     }
 
-    let http = build_http_client()?;
+    let http = build_http_client(false)?;
     let resp = http
         .post(&cfg.token_url)
         .form(&form)

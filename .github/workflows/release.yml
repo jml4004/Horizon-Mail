@@ -189,19 +189,20 @@ jobs:
             -keyalg RSA -keysize 2048 -validity 10000 \
             -storepass horizonmail -keypass horizonmail \
             -dname "CN=Horizon Mail, O=Horizon Mail, C=US"
+          APK_NAME="Horizon-Mail-0.1.0-b${GITHUB_RUN_NUMBER}-android-arm64.apk"
           "$BUILD_TOOLS/apksigner" sign \
             --ks dist-android/horizon.keystore \
             --ks-key-alias horizon \
             --ks-pass pass:horizonmail \
             --key-pass pass:horizonmail \
-            --out dist-android/Horizon-Mail-0.1.0-android-arm64.apk \
+            --out "dist-android/$APK_NAME" \
             dist-android/aligned.apk
-          "$BUILD_TOOLS/apksigner" verify dist-android/Horizon-Mail-0.1.0-android-arm64.apk
-          ls -lh dist-android/Horizon-Mail-0.1.0-android-arm64.apk
+          "$BUILD_TOOLS/apksigner" verify "dist-android/$APK_NAME"
+          ls -lh "dist-android/$APK_NAME"
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v7
         with:
-          name: horizon-mail-android-arm64
-          path: dist-android/Horizon-Mail-0.1.0-android-arm64.apk
+          name: horizon-mail-android-arm64-b${{ github.run_number }}
+          path: dist-android/*.apk
           if-no-files-found: error
