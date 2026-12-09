@@ -5,12 +5,22 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      platform:
+        description: "Platforms to build"
+        type: choice
+        default: "all"
+        options:
+          - all
+          - android
+          - desktop
 
 permissions:
   contents: write
 
 jobs:
   build-tauri:
+    if: ${{ github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'desktop' }}
     strategy:
       fail-fast: false
       matrix:
@@ -95,6 +105,7 @@ jobs:
           if-no-files-found: warn
 
   build-android:
+    if: ${{ github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'android' }}
     runs-on: ubuntu-latest
 
     steps:
