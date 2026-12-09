@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { PenSquare } from "lucide-react";
 import { mailApi } from "./api/client";
 import { AddAccountModal } from "./components/AddAccountModal";
 import { AppRail } from "./components/AppRail";
@@ -9,8 +10,12 @@ import { ContactsView } from "./components/ContactsView";
 import { FolderSidebar } from "./components/FolderSidebar";
 import { HeaderBar } from "./components/HeaderBar";
 import { MessageList } from "./components/MessageList";
+import { MobileBottomNav } from "./components/MobileBottomNav";
+import { MobileNavDrawer } from "./components/MobileNavDrawer";
+import { MobileTopBar } from "./components/MobileTopBar";
 import { ReadingPane } from "./components/ReadingPane";
 import { SettingsModal } from "./components/SettingsModal";
+import { useIsMobile } from "./hooks/useIsMobile";
 import type {
   Account,
   ActiveModule,
@@ -43,6 +48,7 @@ const DEFAULT_SETTINGS: AppSettings = {
 };
 
 export const App: React.FC = () => {
+  const isMobile = useIsMobile();
   const [activeModule, setActiveModule] = useState<ActiveModule>("mail");
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -56,6 +62,12 @@ export const App: React.FC = () => {
   const [messages, setMessages] = useState<MessageSummary[]>([]);
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
   const [selectedDetail, setSelectedDetail] = useState<MessageDetail | null>(null);
+
+  // Outlook Mobile navigation state
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [mobileReadingOpen, setMobileReadingOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
 
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
@@ -190,6 +202,9 @@ export const App: React.FC = () => {
   const handleSelectMessage = useCallback(
     async (msg: MessageSummary) => {
       setSelectedMessageId(msg.id);
+      if (isMobile) {
+        setMobileReadingOpen(true);
+      }
       if (!msg.isRead) {
         await mailApi.updateMessageFlags(msg.id, { isRead: true });
         setMessages((prev) =>
@@ -198,7 +213,15 @@ export const App: React.FC = () => {
         await refreshFoldersOnly();
       }
     },
-    [refreshFoldersOnly]
+    [isMobile, refreshFoldersOnly]
+  );
+
+  const inboxUnreadCount = useMemo(
+    () =>
+      folders
+        .filter((f) => f.role === "inbox")
+        .reduce((acc, f) => acc + f.unreadCount, 0),
+    [folders]
   );
 
   const selectedSummary = useMemo(
@@ -563,139 +586,194 @@ export const App: React.FC = () => {
     showToast("Contact deleted.");
   };
 
+  const showMobileReading = isMobile && activeModule === "mail" && mobileReadingOpen && Boolean(selectedDetail);
+
   return (
-    <div className="app-shell">
-      <HeaderBar
-        searchQuery={searchQuery}
-        onSearchChange={(q) => {
-          setSearchQuery(q);
-          if (q.trim() && activeModule !== "mail") {
-            setActiveModule("mail");
-          }
-        }}
-        searchInputRef={searchInputRef}
-        theme={settings.theme}
-        onToggleTheme={handleToggleTheme}
-        onOpenSettings={() => setSettingsModal({ open: true, tab: "general" })}
-        activeAccount={currentAccount}
-      />
+    <div className={`app-shell ${isMobile ? "mobile-shell" : ""}`}>
+      {isMobile ? (
+        !showMobileReading && (
+          <MobileTopBar
+            activeModule={activeModule}
+            activeAccount={currentAccount}
+            currentFolder={currentFolder}
+            isSyncing={isSyncing}
+            searchOpen={mobileSearchOpen}
+            searchQuery={searchQuery}
+            filterOpen={mobileFilterOpen}
+            hasActiveFilter={activeFilter !== "all"}
+            searchInputRef={searchInputRef}
+            onOpenDrawer={() => setMobileDrawerOpen(true)}
+            onSync={handleSyncAll}
+            onToggleFilter={() => setMobileFilterOpen((v) => !v)}
+            onOpenSearch={() => {
+              setActiveModule("mail");
+              setMobileSearchOpen(true);
+            }}
+            onCloseSearch={() => {
+              setMobileSearchOpen(false);
+              setSearchQuery("");
+            }}
+            onSearchChange={setSearchQuery}
+          />
+        )
+      ) : (
+        <HeaderBar
+          searchQuery={searchQuery}
+          onSearchChange={(q) => {
+            setSearchQuery(q);
+            if (q.trim() && activeModule !== "mail") {
+              setActiveModule("mail");
+            }
+          }}
+          searchInputRef={searchInputRef}
+          theme={settings.theme}
+          onToggleTheme={handleToggleTheme}
+          onOpenSettings={() => setSettingsModal({ open: true, tab: "general" })}
+          activeAccount={currentAccount}
+        />
+      )}
 
       <div className="app-body">
-        <AppRail
-          activeModule={activeModule}
-          onSelectModule={setActiveModule}
-          onOpenSettings={() => setSettingsModal({ open: true, tab: "general" })}
-        />
+        {!isMobile && (
+          <AppRail
+            activeModule={activeModule}
+            onSelectModule={setActiveModule}
+            onOpenSettings={() => setSettingsModal({ open: true, tab: "general" })}
+          />
+        )}
 
         <div className="workspace-column">
           {activeModule === "mail" && (
             <>
-              <CommandRibbon
-                selectedMessage={selectedSummary}
-                accountFolders={currentAccountFolders}
-                isSyncing={isSyncing}
-                onNewMail={() => openComposeNew()}
-                onDelete={() =>
-                  selectedSummary && handleDeleteMessage(selectedSummary.id)
-                }
-                onArchive={() =>
-                  selectedSummary &&
-                  handleMoveToRole(selectedSummary, "archive", "Archive")
-                }
-                onJunk={() =>
-                  selectedSummary &&
-                  handleMoveToRole(selectedSummary, "junk", "Junk Email")
-                }
-                onMoveTo={async (targetFolderId) => {
-                  if (!selectedSummary) return;
-                  await mailApi.moveMessage(selectedSummary.id, targetFolderId);
-                  await Promise.all([refreshMessages(), refreshFoldersOnly()]);
-                  showToast("Message moved.");
-                }}
-                onReply={() => handleReply(selectedDetail)}
-                onReplyAll={() => handleReplyAll(selectedDetail)}
-                onForward={() => handleForward(selectedDetail)}
-                onToggleRead={() =>
-                  selectedSummary && handleToggleRead(selectedSummary)
-                }
-                onToggleFlag={() =>
-                  selectedSummary && handleToggleFlag(selectedSummary)
-                }
-                onTogglePin={() =>
-                  selectedSummary && handleTogglePin(selectedSummary)
-                }
-                onSync={handleSyncAll}
-              />
+              {!isMobile && (
+                <CommandRibbon
+                  selectedMessage={selectedSummary}
+                  accountFolders={currentAccountFolders}
+                  isSyncing={isSyncing}
+                  onNewMail={() => openComposeNew()}
+                  onDelete={() =>
+                    selectedSummary && handleDeleteMessage(selectedSummary.id)
+                  }
+                  onArchive={() =>
+                    selectedSummary &&
+                    handleMoveToRole(selectedSummary, "archive", "Archive")
+                  }
+                  onJunk={() =>
+                    selectedSummary &&
+                    handleMoveToRole(selectedSummary, "junk", "Junk Email")
+                  }
+                  onMoveTo={async (targetFolderId) => {
+                    if (!selectedSummary) return;
+                    await mailApi.moveMessage(selectedSummary.id, targetFolderId);
+                    await Promise.all([refreshMessages(), refreshFoldersOnly()]);
+                    showToast("Message moved.");
+                  }}
+                  onReply={() => handleReply(selectedDetail)}
+                  onReplyAll={() => handleReplyAll(selectedDetail)}
+                  onForward={() => handleForward(selectedDetail)}
+                  onToggleRead={() =>
+                    selectedSummary && handleToggleRead(selectedSummary)
+                  }
+                  onToggleFlag={() =>
+                    selectedSummary && handleToggleFlag(selectedSummary)
+                  }
+                  onTogglePin={() =>
+                    selectedSummary && handleTogglePin(selectedSummary)
+                  }
+                  onSync={handleSyncAll}
+                />
+              )}
 
               <main
                 className={`mail-layout ${
                   settings.readingPane === "bottom" ? "reading-bottom" : ""
-                }`}
+                } ${isMobile ? "mobile-mail-layout" : ""}`}
               >
-                <FolderSidebar
-                  accounts={accounts}
-                  folders={folders}
-                  selectedFolderId={selectedFolderId}
-                  onSelectFolder={(folder) => {
-                    setSelectedFolderId(folder.id);
-                    setSearchQuery("");
-                  }}
-                  onOpenAddAccount={() => setAddAccountOpen(true)}
-                />
+                {!isMobile && (
+                  <FolderSidebar
+                    accounts={accounts}
+                    folders={folders}
+                    selectedFolderId={selectedFolderId}
+                    onSelectFolder={(folder) => {
+                      setSelectedFolderId(folder.id);
+                      setSearchQuery("");
+                    }}
+                    onOpenAddAccount={() => setAddAccountOpen(true)}
+                  />
+                )}
 
                 <div className="mail-content-split">
-                  <MessageList
-                    folder={currentFolder}
-                    messages={messages}
-                    selectedMessageId={selectedMessageId}
-                    activeTab={activeTab}
-                    activeFilter={activeFilter}
-                    searchQuery={searchQuery}
-                    onTabChange={setActiveTab}
-                    onFilterChange={setActiveFilter}
-                    onSelectMessage={handleSelectMessage}
-                    onDoubleClickMessage={async (m) => {
-                      const folder = folders.find((f) => f.id === m.folderId);
-                      if (folder?.role === "drafts" || m.categories.includes("Draft")) {
-                        const detail = await mailApi.getMessageDetail(m.id);
-                        await handleEditDraft(detail);
-                      }
-                    }}
-                    onQuickToggleRead={handleToggleRead}
-                    onQuickToggleFlag={handleToggleFlag}
-                    onQuickTogglePin={handleTogglePin}
-                    onQuickDelete={(m) => handleDeleteMessage(m.id)}
-                  />
+                  {(!isMobile || !showMobileReading) && (
+                    <MessageList
+                      folder={currentFolder}
+                      messages={messages}
+                      selectedMessageId={selectedMessageId}
+                      activeTab={activeTab}
+                      activeFilter={activeFilter}
+                      searchQuery={searchQuery}
+                      isMobile={isMobile}
+                      mobileFilterOpen={mobileFilterOpen}
+                      onTabChange={setActiveTab}
+                      onFilterChange={setActiveFilter}
+                      onSelectMessage={handleSelectMessage}
+                      onDoubleClickMessage={async (m) => {
+                        const folder = folders.find((f) => f.id === m.folderId);
+                        if (folder?.role === "drafts" || m.categories.includes("Draft")) {
+                          const detail = await mailApi.getMessageDetail(m.id);
+                          await handleEditDraft(detail);
+                        }
+                      }}
+                      onQuickToggleRead={handleToggleRead}
+                      onQuickToggleFlag={handleToggleFlag}
+                      onQuickTogglePin={handleTogglePin}
+                      onQuickDelete={(m) => handleDeleteMessage(m.id)}
+                    />
+                  )}
 
-                  <ReadingPane
-                    message={selectedDetail}
-                    theme={settings.theme}
-                    isDraft={
-                      Boolean(
-                        selectedDetail &&
-                          (folders.find((f) => f.id === selectedDetail.summary.folderId)
-                            ?.role === "drafts" ||
-                            selectedDetail.summary.categories.includes("Draft"))
-                      )
-                    }
-                    isInbox={
-                      Boolean(
-                        selectedDetail &&
-                          folders.find((f) => f.id === selectedDetail.summary.folderId)
-                            ?.role === "inbox"
-                      )
-                    }
-                    blockRemoteImages={settings.blockRemoteImages}
-                    onReply={handleReply}
-                    onReplyAll={handleReplyAll}
-                    onForward={handleForward}
-                    onEditDraft={handleEditDraft}
-                    onToggleFocused={handleToggleFocused}
-                    onDelete={(d) => handleDeleteMessage(d.summary.id)}
-                    onToggleFlag={(d) => handleToggleFlag(d.summary)}
-                    onTogglePin={(d) => handleTogglePin(d.summary)}
-                    onDownloadAttachment={handleDownloadAttachment}
-                  />
+                  {(!isMobile || showMobileReading) && (
+                    <ReadingPane
+                      message={selectedDetail}
+                      theme={settings.theme}
+                      isMobile={isMobile}
+                      isDraft={
+                        Boolean(
+                          selectedDetail &&
+                            (folders.find((f) => f.id === selectedDetail.summary.folderId)
+                              ?.role === "drafts" ||
+                              selectedDetail.summary.categories.includes("Draft"))
+                        )
+                      }
+                      isInbox={
+                        Boolean(
+                          selectedDetail &&
+                            folders.find((f) => f.id === selectedDetail.summary.folderId)
+                              ?.role === "inbox"
+                        )
+                      }
+                      blockRemoteImages={settings.blockRemoteImages}
+                      onBack={() => setMobileReadingOpen(false)}
+                      onReply={handleReply}
+                      onReplyAll={handleReplyAll}
+                      onForward={handleForward}
+                      onEditDraft={handleEditDraft}
+                      onToggleFocused={handleToggleFocused}
+                      onArchive={async (d) => {
+                        await handleMoveToRole(d.summary, "archive", "Archive");
+                        if (isMobile) setMobileReadingOpen(false);
+                      }}
+                      onToggleRead={async (d) => {
+                        await handleToggleRead(d.summary);
+                        if (isMobile) setMobileReadingOpen(false);
+                      }}
+                      onDelete={async (d) => {
+                        await handleDeleteMessage(d.summary.id);
+                        if (isMobile) setMobileReadingOpen(false);
+                      }}
+                      onToggleFlag={(d) => handleToggleFlag(d.summary)}
+                      onTogglePin={(d) => handleTogglePin(d.summary)}
+                      onDownloadAttachment={handleDownloadAttachment}
+                    />
+                  )}
                 </div>
               </main>
             </>
@@ -713,6 +791,7 @@ export const App: React.FC = () => {
           {activeModule === "contacts" && (
             <ContactsView
               contacts={contacts}
+              isMobile={isMobile}
               onSaveContact={handleSaveContact}
               onDeleteContact={handleDeleteContact}
               onComposeTo={(email) => {
@@ -723,6 +802,69 @@ export const App: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Outlook Mobile Floating New Mail Button */}
+      {isMobile && activeModule === "mail" && !showMobileReading && (
+        <button
+          className="mobile-fab"
+          onClick={() => openComposeNew()}
+          aria-label="New mail"
+        >
+          <PenSquare size={20} />
+          <span>New mail</span>
+        </button>
+      )}
+
+      {/* Outlook Mobile Bottom Tab Navigation */}
+      {isMobile && !showMobileReading && (
+        <MobileBottomNav
+          activeModule={activeModule}
+          searchActive={mobileSearchOpen}
+          inboxUnreadCount={inboxUnreadCount}
+          onSelectModule={(m) => {
+            setActiveModule(m);
+            setMobileSearchOpen(false);
+            setMobileReadingOpen(false);
+          }}
+          onOpenSearch={() => {
+            setActiveModule("mail");
+            setMobileReadingOpen(false);
+            setMobileSearchOpen(true);
+          }}
+        />
+      )}
+
+      {/* Outlook Mobile Slide-over Account & Folder Drawer */}
+      {isMobile && (
+        <MobileNavDrawer
+          open={mobileDrawerOpen}
+          accounts={accounts}
+          folders={folders}
+          activeAccount={currentAccount}
+          selectedFolderId={selectedFolderId}
+          theme={settings.theme}
+          onClose={() => setMobileDrawerOpen(false)}
+          onSelectAccount={(acc) => {
+            const accInbox =
+              folders.find((f) => f.accountId === acc.id && f.role === "inbox") ||
+              folders.find((f) => f.accountId === acc.id);
+            if (accInbox) {
+              setSelectedFolderId(accInbox.id);
+              setSearchQuery("");
+              setMobileReadingOpen(false);
+            }
+          }}
+          onSelectFolder={(folder) => {
+            setSelectedFolderId(folder.id);
+            setSearchQuery("");
+            setActiveModule("mail");
+            setMobileReadingOpen(false);
+          }}
+          onOpenAddAccount={() => setAddAccountOpen(true)}
+          onOpenSettings={() => setSettingsModal({ open: true, tab: "general" })}
+          onToggleTheme={handleToggleTheme}
+        />
+      )}
 
       {composeState && (
         <ComposeModal

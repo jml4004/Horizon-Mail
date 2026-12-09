@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useRef, useState } from "react";
 import {
   Flag,
   MailCheck,
@@ -17,6 +17,8 @@ interface MessageListProps {
   activeTab: "focused" | "other";
   activeFilter: "all" | "unread" | "flagged" | "attachments";
   searchQuery: string;
+  isMobile?: boolean;
+  mobileFilterOpen?: boolean;
   onTabChange: (tab: "focused" | "other") => void;
   onFilterChange: (filter: "all" | "unread" | "flagged" | "attachments") => void;
   onSelectMessage: (msg: MessageSummary) => void;
@@ -27,6 +29,8 @@ interface MessageListProps {
   onQuickDelete: (msg: MessageSummary) => void;
 }
 
+const SWIPE_THRESHOLD = 72;
+
 export const MessageList: React.FC<MessageListProps> = ({
   folder,
   messages,
@@ -34,6 +38,8 @@ export const MessageList: React.FC<MessageListProps> = ({
   activeTab,
   activeFilter,
   searchQuery,
+  isMobile = false,
+  mobileFilterOpen = false,
   onTabChange,
   onFilterChange,
   onSelectMessage,
@@ -44,49 +50,126 @@ export const MessageList: React.FC<MessageListProps> = ({
   onQuickDelete,
 }) => {
   const showFocusedTabs = folder?.role === "inbox" && !searchQuery.trim();
+  const [swipingId, setSwipingId] = useState<string | null>(null);
+  const [swipeDx, setSwipeDx] = useState(0);
+  const touchStartRef = useRef<{ x: number; y: number; id: string; locked: "h" | "v" | null } | null>(null);
+
+  const handleTouchStart = (e: React.TouchEvent, msgId: string) => {
+    if (!isMobile || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    touchStartRef.current = { x: t.clientX, y: t.clientY, id: msgId, locked: null };
+  };
+
+  const handleTouchMove = (e: React.TouchEvent, msgId: string) => {
+    const start = touchStartRef.current;
+    if (!isMobile || !start || start.id !== msgId || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+
+    if (!start.locked) {
+      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        start.locked = "h";
+        setSwipingId(msgId);
+      } else if (Math.abs(dy) > 10) {
+        start.locked = "v";
+        return;
+      } else {
+        return;
+      }
+    }
+    if (start.locked === "h") {
+      const clamped = Math.max(-130, Math.min(130, dx));
+      setSwipeDx(clamped);
+    }
+  };
+
+  const handleTouchEnd = (msg: MessageSummary) => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!isMobile || !start || start.id !== msg.id) return;
+
+    if (start.locked === "h") {
+      if (swipeDx <= -SWIPE_THRESHOLD) {
+        onQuickDelete(msg);
+      } else if (swipeDx >= SWIPE_THRESHOLD) {
+        onQuickToggleRead(msg);
+      }
+    }
+    setSwipingId(null);
+    setSwipeDx(0);
+  };
 
   return (
-    <section className="message-list-pane" aria-label="Message list">
-      <div className="list-header">
-        {showFocusedTabs ? (
-          <div className="focused-tabs">
-            <button
-              className={`focused-tab ${activeTab === "focused" ? "active" : ""}`}
-              onClick={() => onTabChange("focused")}
-            >
-              Focused
-            </button>
-            <button
-              className={`focused-tab ${activeTab === "other" ? "active" : ""}`}
-              onClick={() => onTabChange("other")}
-            >
-              Other
-            </button>
-          </div>
-        ) : (
-          <div className="list-folder-title">
-            {searchQuery.trim()
-              ? `Search: "${searchQuery.trim()}"`
-              : folder?.name || "Messages"}
-          </div>
-        )}
+    <section
+      className={`message-list-pane ${isMobile ? "mobile-message-list" : ""}`}
+      aria-label="Message list"
+    >
+      {(!isMobile || showFocusedTabs || searchQuery.trim()) && (
+        <div className={`list-header ${isMobile ? "mobile-list-header" : ""}`}>
+          {showFocusedTabs ? (
+            <div className={`focused-tabs ${isMobile ? "mobile-focused-tabs" : ""}`}>
+              <button
+                className={`focused-tab ${activeTab === "focused" ? "active" : ""}`}
+                onClick={() => onTabChange("focused")}
+              >
+                Focused
+              </button>
+              <button
+                className={`focused-tab ${activeTab === "other" ? "active" : ""}`}
+                onClick={() => onTabChange("other")}
+              >
+                Other
+              </button>
+            </div>
+          ) : (
+            <div className="list-folder-title">
+              {searchQuery.trim()
+                ? `Search: "${searchQuery.trim()}"`
+                : folder?.name || "Messages"}
+            </div>
+          )}
 
-        <select
-          className="filter-select"
-          value={activeFilter}
-          onChange={(e) =>
-            onFilterChange(
-              e.target.value as "all" | "unread" | "flagged" | "attachments"
-            )
-          }
-          aria-label="Filter messages"
-        >
-          <option value="all">Filter: All</option>
-          <option value="unread">Unread</option>
-          <option value="flagged">Flagged</option>
-          <option value="attachments">Has attachments</option>
-        </select>
-      </div>
+          {!isMobile && (
+            <select
+              className="filter-select"
+              value={activeFilter}
+              onChange={(e) =>
+                onFilterChange(
+                  e.target.value as "all" | "unread" | "flagged" | "attachments"
+                )
+              }
+              aria-label="Filter messages"
+            >
+              <option value="all">Filter: All</option>
+              <option value="unread">Unread</option>
+              <option value="flagged">Flagged</option>
+              <option value="attachments">Has attachments</option>
+            </select>
+          )}
+        </div>
+      )}
+
+      {isMobile && (mobileFilterOpen || activeFilter !== "all") && (
+        <div className="mobile-filter-strip" role="group" aria-label="Message filters">
+          {(
+            [
+              ["all", "All"],
+              ["unread", "Unread"],
+              ["flagged", "Flagged"],
+              ["attachments", "Attachments"],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              className={`mobile-filter-chip ${activeFilter === key ? "active" : ""}`}
+              onClick={() => onFilterChange(key)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="message-list-scroll">
         {messages.length === 0 ? (
@@ -102,90 +185,124 @@ export const MessageList: React.FC<MessageListProps> = ({
           </div>
         ) : (
           messages.map((msg) => {
-            const isSelected = msg.id === selectedMessageId;
+            const isSelected = !isMobile && msg.id === selectedMessageId;
+            const isSwiping = swipingId === msg.id;
+            const dx = isSwiping ? swipeDx : 0;
+            const swipeDir = dx > 12 ? "right" : dx < -12 ? "left" : null;
+
             return (
-              <div
-                key={msg.id}
-                className={`message-row ${!msg.isRead ? "unread" : ""} ${
-                  isSelected ? "selected" : ""
-                }`}
-                onClick={() => onSelectMessage(msg)}
-                onDoubleClick={() => onDoubleClickMessage?.(msg)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onSelectMessage(msg);
+              <div key={msg.id} className="message-row-swipe-shell">
+                {isMobile && swipeDir && (
+                  <div className={`swipe-bg swipe-bg-${swipeDir}`}>
+                    {swipeDir === "right" ? (
+                      <>
+                        {msg.isRead ? <MailOpen size={18} /> : <MailCheck size={18} />}
+                        <span>{msg.isRead ? "Unread" : "Read"}</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>Delete</span>
+                        <Trash2 size={18} />
+                      </>
+                    )}
+                  </div>
+                )}
+
+                <div
+                  className={`message-row ${!msg.isRead ? "unread" : ""} ${
+                    isSelected ? "selected" : ""
+                  }`}
+                  style={
+                    isMobile
+                      ? {
+                          transform: dx ? `translateX(${dx}px)` : undefined,
+                          transition: isSwiping ? "none" : "transform 0.18s ease",
+                        }
+                      : undefined
                   }
-                }}
-              >
-                <div
-                  className="message-avatar"
-                  style={{ background: colorForString(msg.fromEmail || msg.fromName) }}
+                  onTouchStart={(e) => handleTouchStart(e, msg.id)}
+                  onTouchMove={(e) => handleTouchMove(e, msg.id)}
+                  onTouchEnd={() => handleTouchEnd(msg)}
+                  onClick={() => onSelectMessage(msg)}
+                  onDoubleClick={() => onDoubleClickMessage?.(msg)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onSelectMessage(msg);
+                    }
+                  }}
                 >
-                  {getInitials(msg.fromName || msg.fromEmail)}
-                </div>
-
-                <div className="message-row-body">
-                  <div className="message-row-top">
-                    <span className="message-sender">{msg.fromName || msg.fromEmail}</span>
-                    <span className="message-time">{formatShortDate(msg.dateIso)}</span>
+                  <div
+                    className="message-avatar"
+                    style={{ background: colorForString(msg.fromEmail || msg.fromName) }}
+                  >
+                    {getInitials(msg.fromName || msg.fromEmail)}
                   </div>
 
-                  <div className="message-subject-line">
-                    <span className="message-subject">{msg.subject}</span>
-                    <span className="message-meta-icons">
-                      {msg.hasAttachments && <Paperclip size={12} />}
-                      {msg.isPinned && <Pin size={12} color="var(--brand)" />}
-                      {msg.isFlagged && <Flag size={12} color="var(--flag)" />}
-                    </span>
-                  </div>
+                  <div className="message-row-body">
+                    <div className="message-row-top">
+                      <span className="message-sender">{msg.fromName || msg.fromEmail}</span>
+                      <span className="message-time">{formatShortDate(msg.dateIso)}</span>
+                    </div>
 
-                  <div className="message-snippet">
-                    {msg.categories.map((c) => (
-                      <span key={c} className="category-chip">
-                        {c}
+                    <div className="message-subject-line">
+                      <span className="message-subject">{msg.subject}</span>
+                      <span className="message-meta-icons">
+                        {msg.hasAttachments && <Paperclip size={12} />}
+                        {msg.isPinned && <Pin size={12} color="var(--brand)" />}
+                        {msg.isFlagged && <Flag size={12} color="var(--flag)" />}
                       </span>
-                    ))}
-                    {msg.snippet}
-                  </div>
-                </div>
+                    </div>
 
-                <div
-                  className="row-quick-actions"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <button
-                    className="quick-icon-btn"
-                    title={msg.isRead ? "Mark unread" : "Mark read"}
-                    onClick={() => onQuickToggleRead(msg)}
-                  >
-                    {msg.isRead ? <MailOpen size={13} /> : <MailCheck size={13} />}
-                  </button>
-                  <button
-                    className="quick-icon-btn"
-                    title={msg.isFlagged ? "Clear flag" : "Flag"}
-                    onClick={() => onQuickToggleFlag(msg)}
-                    style={msg.isFlagged ? { color: "var(--flag)" } : undefined}
-                  >
-                    <Flag size={13} />
-                  </button>
-                  <button
-                    className="quick-icon-btn"
-                    title={msg.isPinned ? "Unpin" : "Pin"}
-                    onClick={() => onQuickTogglePin(msg)}
-                    style={msg.isPinned ? { color: "var(--brand)" } : undefined}
-                  >
-                    <Pin size={13} />
-                  </button>
-                  <button
-                    className="quick-icon-btn"
-                    title="Delete"
-                    onClick={() => onQuickDelete(msg)}
-                  >
-                    <Trash2 size={13} />
-                  </button>
+                    <div className="message-snippet">
+                      {msg.categories.map((c) => (
+                        <span key={c} className="category-chip">
+                          {c}
+                        </span>
+                      ))}
+                      {msg.snippet}
+                    </div>
+                  </div>
+
+                  {!isMobile && (
+                    <div
+                      className="row-quick-actions"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        className="quick-icon-btn"
+                        title={msg.isRead ? "Mark unread" : "Mark read"}
+                        onClick={() => onQuickToggleRead(msg)}
+                      >
+                        {msg.isRead ? <MailOpen size={13} /> : <MailCheck size={13} />}
+                      </button>
+                      <button
+                        className="quick-icon-btn"
+                        title={msg.isFlagged ? "Clear flag" : "Flag"}
+                        onClick={() => onQuickToggleFlag(msg)}
+                        style={msg.isFlagged ? { color: "var(--flag)" } : undefined}
+                      >
+                        <Flag size={13} />
+                      </button>
+                      <button
+                        className="quick-icon-btn"
+                        title={msg.isPinned ? "Unpin" : "Pin"}
+                        onClick={() => onQuickTogglePin(msg)}
+                        style={msg.isPinned ? { color: "var(--brand)" } : undefined}
+                      >
+                        <Pin size={13} />
+                      </button>
+                      <button
+                        className="quick-icon-btn"
+                        title="Delete"
+                        onClick={() => onQuickDelete(msg)}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             );

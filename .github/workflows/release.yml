@@ -1,4 +1,4 @@
-name: Cross-Platform Build (Windows, macOS, Linux)
+name: Cross-Platform Build (Windows, macOS, Linux, Android)
 
 on:
   push:
@@ -63,7 +63,7 @@ jobs:
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 
       - name: Install frontend dependencies
         run: npm ci
@@ -83,7 +83,7 @@ jobs:
           args: ${{ matrix.args }} -- --locked
           tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
           releaseName: "Horizon Mail __VERSION__"
-          releaseBody: "Cross-platform installers for Windows (.msi, .exe), macOS (Universal .dmg), and Linux (.deb, .rpm, .AppImage)."
+          releaseBody: "Cross-platform installers for Windows (.msi, .exe), macOS (Universal .dmg), Linux (.deb, .rpm, .AppImage), and Android (.apk)."
           releaseDraft: true
           prerelease: false
 
@@ -93,3 +93,98 @@ jobs:
           name: horizon-mail-${{ matrix.name }}
           path: ${{ matrix.artifact_paths }}
           if-no-files-found: warn
+
+  build-android:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Configure Android SDK & NDK
+        run: |
+          ANDROID_SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "ANDROID_HOME=$ANDROID_SDK" >> "$GITHUB_ENV"
+          NDK_DIR=$(ls -d "$ANDROID_SDK"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$NDK_DIR" ]; then
+            yes | "$ANDROID_SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.0.12077973"
+            NDK_DIR="$ANDROID_SDK/ndk/27.0.12077973"
+          fi
+          echo "NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "Using ANDROID_HOME=$ANDROID_SDK and NDK_HOME=$NDK_DIR"
+
+      - name: Setup Rust stable with Android ARM64 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+          key: android
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Initialize Tauri Android project
+        run: |
+          npx tauri android init --ci --skip-targets-install
+          python3 -c '
+          import pathlib
+          p = pathlib.Path("src-tauri/gen/android/app/src/main/AndroidManifest.xml")
+          txt = p.read_text()
+          if "usesCleartextTraffic" not in txt:
+              txt = txt.replace("<application", "<application\n        android:usesCleartextTraffic=\"true\"", 1)
+              p.write_text(txt)
+          '
+
+      - name: Build Android APK (ARM64)
+        env:
+          HORIZON_MICROSOFT_CLIENT_ID: ${{ secrets.HORIZON_MICROSOFT_CLIENT_ID }}
+          HORIZON_MICROSOFT_TENANT_ID: ${{ secrets.HORIZON_MICROSOFT_TENANT_ID }}
+          HORIZON_GOOGLE_CLIENT_ID: ${{ secrets.HORIZON_GOOGLE_CLIENT_ID }}
+          HORIZON_GOOGLE_CLIENT_SECRET: ${{ secrets.HORIZON_GOOGLE_CLIENT_SECRET }}
+        run: npx tauri android build --apk --target aarch64 --ci -- --locked
+
+      - name: Sign Android APK for direct sideloading
+        run: |
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          RAW_APK=$(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
+          echo "Found APK: $RAW_APK"
+          mkdir -p dist-android
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$RAW_APK" dist-android/aligned.apk
+          keytool -genkeypair -v \
+            -keystore dist-android/horizon.keystore \
+            -alias horizon \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass horizonmail -keypass horizonmail \
+            -dname "CN=Horizon Mail, O=Horizon Mail, C=US"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks dist-android/horizon.keystore \
+            --ks-key-alias horizon \
+            --ks-pass pass:horizonmail \
+            --key-pass pass:horizonmail \
+            --out dist-android/Horizon-Mail-0.1.0-android-arm64.apk \
+            dist-android/aligned.apk
+          "$BUILD_TOOLS/apksigner" verify dist-android/Horizon-Mail-0.1.0-android-arm64.apk
+          ls -lh dist-android/Horizon-Mail-0.1.0-android-arm64.apk
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: horizon-mail-android-arm64
+          path: dist-android/Horizon-Mail-0.1.0-android-arm64.apk
+          if-no-files-found: error

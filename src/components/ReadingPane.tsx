@@ -1,12 +1,15 @@
 import React, { useEffect, useMemo, useState } from "react";
 import DOMPurify from "dompurify";
 import {
+  Archive,
+  ArrowLeft,
   ArrowLeftRight,
   Download,
   FileEdit,
   Flag,
   Forward,
   Mail,
+  MailOpen,
   Moon,
   Paperclip,
   Pin,
@@ -29,12 +32,16 @@ interface ReadingPaneProps {
   theme: string;
   isDraft: boolean;
   isInbox: boolean;
+  isMobile?: boolean;
   blockRemoteImages: boolean;
+  onBack?: () => void;
   onReply: (detail: MessageDetail) => void;
   onReplyAll: (detail: MessageDetail) => void;
   onForward: (detail: MessageDetail) => void;
   onEditDraft: (detail: MessageDetail) => void;
   onToggleFocused: (detail: MessageDetail) => void;
+  onArchive?: (detail: MessageDetail) => void;
+  onToggleRead?: (detail: MessageDetail) => void;
   onDelete: (detail: MessageDetail) => void;
   onToggleFlag: (detail: MessageDetail) => void;
   onTogglePin: (detail: MessageDetail) => void;
@@ -46,12 +53,16 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
   theme,
   isDraft,
   isInbox,
+  isMobile = false,
   blockRemoteImages,
+  onBack,
   onReply,
   onReplyAll,
   onForward,
   onEditDraft,
   onToggleFocused,
+  onArchive,
+  onToggleRead,
   onDelete,
   onToggleFlag,
   onTogglePin,
@@ -180,7 +191,70 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
   const s = message.summary;
 
   return (
-    <section className="reading-pane" aria-label="Reading pane">
+    <section
+      className={`reading-pane ${isMobile ? "mobile-reading-pane" : ""}`}
+      aria-label="Reading pane"
+    >
+      {isMobile && (
+        <div className="mobile-reading-topbar">
+          <button
+            className="mobile-icon-btn"
+            onClick={onBack}
+            aria-label="Back to message list"
+          >
+            <ArrowLeft size={21} />
+          </button>
+          <div className="mobile-reading-top-actions">
+            {onArchive && (
+              <button
+                className="mobile-icon-btn"
+                onClick={() => onArchive(message)}
+                aria-label="Archive"
+                title="Archive"
+              >
+                <Archive size={19} />
+              </button>
+            )}
+            <button
+              className="mobile-icon-btn"
+              onClick={() => onDelete(message)}
+              aria-label="Delete"
+              title="Delete"
+            >
+              <Trash2 size={19} />
+            </button>
+            {onToggleRead && (
+              <button
+                className="mobile-icon-btn"
+                onClick={() => onToggleRead(message)}
+                aria-label="Mark unread"
+                title="Mark unread"
+              >
+                <MailOpen size={19} />
+              </button>
+            )}
+            <button
+              className="mobile-icon-btn"
+              onClick={() => onToggleFlag(message)}
+              aria-label="Flag"
+              title="Flag"
+              style={s.isFlagged ? { color: "var(--flag)" } : undefined}
+            >
+              <Flag size={19} />
+            </button>
+            {theme === "dark" && (
+              <button
+                className="mobile-icon-btn"
+                onClick={() => setForceLightPaper((v) => !v)}
+                aria-label="Toggle message background"
+              >
+                {useDarkPaper ? <Sun size={19} /> : <Moon size={19} />}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="reading-header">
         <div className="reading-subject-row">
           <div>
@@ -195,66 +269,68 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
               </div>
             )}
           </div>
-          <div className="reading-actions-bar">
-            {isDraft && (
-              <button
-                className="btn-primary"
-                style={{ height: 28, fontSize: 12, padding: "0 10px" }}
-                onClick={() => onEditDraft(message)}
-                title="Continue editing draft"
-              >
-                <FileEdit size={13} />
-                Edit draft
-              </button>
-            )}
-            {isInbox && (
+          {!isMobile && (
+            <div className="reading-actions-bar">
+              {isDraft && (
+                <button
+                  className="btn-primary"
+                  style={{ height: 28, fontSize: 12, padding: "0 10px" }}
+                  onClick={() => onEditDraft(message)}
+                  title="Continue editing draft"
+                >
+                  <FileEdit size={13} />
+                  Edit draft
+                </button>
+              )}
+              {isInbox && (
+                <button
+                  className="ribbon-btn"
+                  onClick={() => onToggleFocused(message)}
+                  title={s.isFocused ? "Move to Other" : "Move to Focused"}
+                  style={{ fontSize: 12 }}
+                >
+                  <ArrowLeftRight size={14} />
+                  {s.isFocused ? "Move to Other" : "Move to Focused"}
+                </button>
+              )}
+              {theme === "dark" && (
+                <button
+                  className="ribbon-btn"
+                  onClick={() => setForceLightPaper((v) => !v)}
+                  title={
+                    useDarkPaper
+                      ? "View message with light background"
+                      : "View message with dark background"
+                  }
+                >
+                  {useDarkPaper ? <Sun size={15} /> : <Moon size={15} />}
+                </button>
+              )}
               <button
                 className="ribbon-btn"
-                onClick={() => onToggleFocused(message)}
-                title={s.isFocused ? "Move to Other" : "Move to Focused"}
-                style={{ fontSize: 12 }}
+                onClick={() => onTogglePin(message)}
+                title="Pin"
+                style={s.isPinned ? { color: "var(--brand)" } : undefined}
               >
-                <ArrowLeftRight size={14} />
-                {s.isFocused ? "Move to Other" : "Move to Focused"}
+                <Pin size={15} />
               </button>
-            )}
-            {theme === "dark" && (
               <button
                 className="ribbon-btn"
-                onClick={() => setForceLightPaper((v) => !v)}
-                title={
-                  useDarkPaper
-                    ? "View message with light background"
-                    : "View message with dark background"
-                }
+                onClick={() => onToggleFlag(message)}
+                title="Flag"
+                style={s.isFlagged ? { color: "var(--flag)" } : undefined}
               >
-                {useDarkPaper ? <Sun size={15} /> : <Moon size={15} />}
+                <Flag size={15} />
               </button>
-            )}
-            <button
-              className="ribbon-btn"
-              onClick={() => onTogglePin(message)}
-              title="Pin"
-              style={s.isPinned ? { color: "var(--brand)" } : undefined}
-            >
-              <Pin size={15} />
-            </button>
-            <button
-              className="ribbon-btn"
-              onClick={() => onToggleFlag(message)}
-              title="Flag"
-              style={s.isFlagged ? { color: "var(--flag)" } : undefined}
-            >
-              <Flag size={15} />
-            </button>
-            <button
-              className="ribbon-btn"
-              onClick={() => onDelete(message)}
-              title="Delete"
-            >
-              <Trash2 size={15} />
-            </button>
-          </div>
+              <button
+                className="ribbon-btn"
+                onClick={() => onDelete(message)}
+                title="Delete"
+              >
+                <Trash2 size={15} />
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="reading-sender-bar">

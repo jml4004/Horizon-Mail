@@ -144,27 +144,40 @@ where
 
     open_browser(auth_url.as_str())?;
 
-    // Wait up to 3 minutes for the browser redirect callback
-    let (mut socket, _) = tokio::time::timeout(
-        std::time::Duration::from_secs(180),
-        listener.accept(),
-    )
-    .await
-    .map_err(|_| "Timed out waiting for OAuth sign-in callback (3 minutes).".to_string())?
-    .map_err(|e| format!("OAuth callback accept error: {e}"))?;
+    // Wait up to 3 minutes for the browser redirect callback, ignoring preconnects / favicon requests
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(180);
+    let (mut socket, query_map) = loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err("Timed out waiting for OAuth sign-in callback (3 minutes).".to_string());
+        }
+        let (mut sock, _) = tokio::time::timeout(remaining, listener.accept())
+            .await
+            .map_err(|_| "Timed out waiting for OAuth sign-in callback (3 minutes).".to_string())?
+            .map_err(|e| format!("OAuth callback accept error: {e}"))?;
 
-    let mut buf = [0u8; 8192];
-    let n = socket
-        .read(&mut buf)
-        .await
-        .map_err(|e| format!("Failed reading OAuth callback: {e}"))?;
-    let request_str = String::from_utf8_lossy(&buf[..n]);
-    let request_line = request_str.lines().next().unwrap_or("");
-    let path_and_query = request_line.split_whitespace().nth(1).unwrap_or("/");
+        let mut buf = [0u8; 8192];
+        let n = match sock.read(&mut buf).await {
+            Ok(0) => continue, // ignore speculative empty preconnects from mobile Chrome
+            Ok(n) => n,
+            Err(_) => continue,
+        };
+        let request_str = String::from_utf8_lossy(&buf[..n]);
+        let request_line = request_str.lines().next().unwrap_or("");
+        let path_and_query = request_line.split_whitespace().nth(1).unwrap_or("/");
 
-    let parsed = Url::parse(&format!("http://127.0.0.1:42813{path_and_query}"))
-        .map_err(|e| format!("Malformed OAuth callback URL: {e}"))?;
-    let query_map: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
+        let Ok(parsed) = Url::parse(&format!("http://127.0.0.1:42813{path_and_query}")) else {
+            continue;
+        };
+        if parsed.path() != "/oauth/callback" {
+            let _ = sock
+                .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
+                .await;
+            continue;
+        }
+        let qmap: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
+        break (sock, qmap);
+    };
 
     if let Some(err) = query_map.get("error") {
         let desc = query_map

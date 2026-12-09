@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import {
+  ArrowLeft,
   Briefcase,
   Building2,
   Mail,
@@ -16,6 +17,7 @@ import { colorForString, getInitials } from "../utils/format";
 
 interface ContactsViewProps {
   contacts: Contact[];
+  isMobile?: boolean;
   onSaveContact: (input: SaveContactInput) => Promise<void>;
   onDeleteContact: (id: string) => Promise<void>;
   onComposeTo: (email: string) => void;
@@ -23,12 +25,14 @@ interface ContactsViewProps {
 
 export const ContactsView: React.FC<ContactsViewProps> = ({
   contacts,
+  isMobile = false,
   onSaveContact,
   onDeleteContact,
   onComposeTo,
 }) => {
   const [filterText, setFilterText] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(contacts[0]?.id || null);
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [editing, setEditing] = useState<SaveContactInput | null>(null);
 
   const filtered = useMemo(() => {
@@ -82,123 +86,150 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
   };
 
   return (
-    <div className="contacts-shell">
-      <section className="contacts-list-pane">
-        <div
-          style={{
-            padding: 12,
-            borderBottom: "1px solid var(--border-subtle)",
-            display: "flex",
-            flexDirection: "column",
-            gap: 10,
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-            <span style={{ fontWeight: 600, fontSize: 15 }}>People ({filtered.length})</span>
-            <button className="btn-primary" onClick={openNew}>
-              <Plus size={14} />
-              New contact
-            </button>
-          </div>
-          <div style={{ position: "relative" }}>
-            <Search
-              size={14}
-              style={{
-                position: "absolute",
-                left: 9,
-                top: 9,
-                color: "var(--fg-muted)",
-              }}
-            />
-            <input
-              className="form-input"
-              style={{ paddingLeft: 30 }}
-              value={filterText}
-              onChange={(e) => setFilterText(e.target.value)}
-              placeholder="Search contacts..."
-            />
-          </div>
-        </div>
-
-        <div className="message-list-scroll">
-          {filtered.map((c) => (
-            <div
-              key={c.id}
-              className={`message-row ${selected?.id === c.id ? "selected" : ""}`}
-              onClick={() => setSelectedId(c.id)}
-            >
-              <div
-                className="message-avatar"
-                style={{ background: c.avatarColor || colorForString(c.email) }}
-              >
-                {getInitials(c.displayName)}
-              </div>
-              <div className="message-row-body">
-                <div className="message-row-top">
-                  <span className="message-sender" style={{ fontWeight: 600 }}>
-                    {c.displayName}
-                  </span>
-                  {c.isFavorite && <Star size={13} color="#CA5010" fill="#CA5010" />}
-                </div>
-                <div className="message-snippet">{c.email}</div>
-                {c.company && (
-                  <div className="message-snippet" style={{ color: "var(--fg-muted)" }}>
-                    {c.jobTitle ? `${c.jobTitle} · ` : ""}
-                    {c.company}
-                  </div>
-                )}
-              </div>
+    <div className={`contacts-shell ${isMobile ? "mobile-contacts-shell" : ""}`}>
+      {(!isMobile || !mobileDetailOpen) && (
+        <section className="contacts-list-pane">
+          <div
+            style={{
+              padding: 12,
+              borderBottom: "1px solid var(--border-subtle)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <span style={{ fontWeight: 600, fontSize: 15 }}>People ({filtered.length})</span>
+              <button className="btn-primary" onClick={openNew}>
+                <Plus size={14} />
+                New contact
+              </button>
             </div>
-          ))}
-        </div>
-      </section>
-
-      <section className="contacts-detail-pane">
-        {!selected ? (
-          <div className="reading-empty">Select a contact to view details</div>
-        ) : (
-          <div style={{ maxWidth: 620 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 18, marginBottom: 24 }}>
-              <div
-                className="message-avatar"
+            <div style={{ position: "relative" }}>
+              <Search
+                size={14}
                 style={{
-                  width: 68,
-                  height: 68,
-                  fontSize: 22,
-                  background: selected.avatarColor || colorForString(selected.email),
+                  position: "absolute",
+                  left: 9,
+                  top: 9,
+                  color: "var(--fg-muted)",
+                }}
+              />
+              <input
+                className="form-input"
+                style={{ paddingLeft: 30 }}
+                value={filterText}
+                onChange={(e) => setFilterText(e.target.value)}
+                placeholder="Search contacts..."
+              />
+            </div>
+          </div>
+
+          <div className="message-list-scroll">
+            {filtered.map((c) => (
+              <div
+                key={c.id}
+                className={`message-row ${!isMobile && selected?.id === c.id ? "selected" : ""}`}
+                onClick={() => {
+                  setSelectedId(c.id);
+                  if (isMobile) setMobileDetailOpen(true);
                 }}
               >
-                {getInitials(selected.displayName)}
-              </div>
-              <div style={{ flex: 1 }}>
-                <h2 style={{ margin: 0, fontSize: 22 }}>{selected.displayName}</h2>
-                <div style={{ color: "var(--fg-secondary)", marginTop: 4 }}>
-                  {selected.jobTitle}
-                  {selected.jobTitle && selected.company ? " at " : ""}
-                  {selected.company}
+                <div
+                  className="message-avatar"
+                  style={{ background: c.avatarColor || colorForString(c.email) }}
+                >
+                  {getInitials(c.displayName)}
+                </div>
+                <div className="message-row-body">
+                  <div className="message-row-top">
+                    <span className="message-sender" style={{ fontWeight: 600 }}>
+                      {c.displayName}
+                    </span>
+                    {c.isFavorite && <Star size={13} color="#CA5010" fill="#CA5010" />}
+                  </div>
+                  <div className="message-snippet">{c.email}</div>
+                  {c.company && (
+                    <div className="message-snippet" style={{ color: "var(--fg-muted)" }}>
+                      {c.jobTitle ? `${c.jobTitle} · ` : ""}
+                      {c.company}
+                    </div>
+                  )}
                 </div>
               </div>
-              <div style={{ display: "flex", gap: 8 }}>
-                <button
-                  className="btn-primary"
-                  onClick={() => onComposeTo(selected.email)}
+            ))}
+          </div>
+        </section>
+      )}
+
+      {(!isMobile || mobileDetailOpen) && (
+        <section className="contacts-detail-pane">
+          {isMobile && (
+            <button
+              className="ribbon-btn"
+              style={{ marginBottom: 14, paddingLeft: 4 }}
+              onClick={() => setMobileDetailOpen(false)}
+            >
+              <ArrowLeft size={17} />
+              Back to People
+            </button>
+          )}
+          {!selected ? (
+            <div className="reading-empty">Select a contact to view details</div>
+          ) : (
+            <div style={{ maxWidth: 620 }}>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: 16,
+                  marginBottom: 24,
+                }}
+              >
+                <div
+                  className="message-avatar"
+                  style={{
+                    width: 64,
+                    height: 64,
+                    fontSize: 22,
+                    background: selected.avatarColor || colorForString(selected.email),
+                  }}
                 >
-                  <Mail size={14} />
-                  Send email
-                </button>
-                <button className="btn-secondary" onClick={() => openEdit(selected)}>
-                  <Pencil size={14} />
-                  Edit
-                </button>
-                <button
-                  className="ribbon-btn"
-                  title="Delete contact"
-                  onClick={() => onDeleteContact(selected.id)}
-                >
-                  <Trash2 size={15} />
-                </button>
+                  {getInitials(selected.displayName)}
+                </div>
+                <div style={{ flex: 1, minWidth: 160 }}>
+                  <h2 style={{ margin: 0, fontSize: 21 }}>{selected.displayName}</h2>
+                  <div style={{ color: "var(--fg-secondary)", marginTop: 4 }}>
+                    {selected.jobTitle}
+                    {selected.jobTitle && selected.company ? " at " : ""}
+                    {selected.company}
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <button
+                    className="btn-primary"
+                    onClick={() => onComposeTo(selected.email)}
+                  >
+                    <Mail size={14} />
+                    Send email
+                  </button>
+                  <button className="btn-secondary" onClick={() => openEdit(selected)}>
+                    <Pencil size={14} />
+                    Edit
+                  </button>
+                  <button
+                    className="ribbon-btn"
+                    title="Delete contact"
+                    onClick={async () => {
+                      await onDeleteContact(selected.id);
+                      if (isMobile) setMobileDetailOpen(false);
+                    }}
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </div>
               </div>
-            </div>
 
             <div
               style={{
@@ -251,9 +282,10 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
                 </div>
               </div>
             )}
-          </div>
-        )}
-      </section>
+            </div>
+          )}
+        </section>
+      )}
 
       {editing && (
         <div className="modal-backdrop" onClick={() => setEditing(null)}>

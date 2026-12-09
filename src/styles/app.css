@@ -1256,3 +1256,587 @@
 .spin {
   animation: spin 0.9s linear infinite;
 }
+
+/* =========================================================
+   OUTLOOK MOBILE / ANDROID LAYOUT & COMPONENTS
+   ========================================================= */
+
+.mobile-shell {
+  height: 100dvh;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Outlook Mobile Top App Bar */
+.mobile-top-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: calc(56px + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) 10px 0 14px;
+  background: var(--header-bg);
+  color: var(--header-fg);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.mobile-top-bar.search-mode {
+  background: var(--bg-surface);
+  color: var(--fg-primary);
+  border-bottom: 1px solid var(--border-subtle);
+  padding-left: 8px;
+}
+
+.mobile-avatar-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.45);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.mobile-title-block {
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.mobile-title {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mobile-subtitle {
+  font-size: 11.5px;
+  opacity: 0.85;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mobile-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.mobile-icon-btn {
+  width: 40px;
+  height: 40px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.mobile-icon-btn:active {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.mobile-icon-btn.active-pill {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.mobile-search-input {
+  flex: 1;
+  height: 40px;
+  border: none;
+  background: transparent;
+  font-size: 15px;
+  color: var(--fg-primary);
+  outline: none;
+}
+
+/* Outlook Mobile Mail Layout */
+.mobile-mail-layout {
+  padding: 0;
+  gap: 0;
+}
+
+.mobile-message-list {
+  width: 100%;
+  min-width: 0;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  flex: 1;
+}
+
+.mobile-list-header {
+  height: 44px;
+  padding: 0;
+  background: var(--bg-surface);
+}
+
+.mobile-focused-tabs {
+  width: 100%;
+  gap: 0;
+}
+
+.mobile-focused-tabs .focused-tab {
+  flex: 1;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.mobile-focused-tabs .focused-tab.active::after {
+  left: 18%;
+  right: 18%;
+  height: 3px;
+}
+
+.mobile-filter-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.mobile-filter-chip {
+  height: 30px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--fg-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.mobile-filter-chip.active {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+/* Touch Swipeable Message Row */
+.message-row-swipe-shell {
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-surface);
+}
+
+.swipe-bg {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 20px;
+  color: #ffffff;
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+.swipe-bg-right {
+  background: var(--brand);
+  justify-content: flex-start;
+}
+
+.swipe-bg-left {
+  background: var(--danger);
+  justify-content: flex-end;
+}
+
+.mobile-message-list .message-row {
+  background: var(--bg-surface);
+  padding: 13px 16px;
+  gap: 12px;
+}
+
+.mobile-message-list .message-avatar {
+  width: 40px;
+  height: 40px;
+  font-size: 13.5px;
+}
+
+.mobile-message-list .message-sender {
+  font-size: 14.5px;
+}
+
+.mobile-message-list .message-subject {
+  font-size: 13.5px;
+}
+
+.mobile-message-list .message-snippet {
+  font-size: 12.5px;
+}
+
+/* Outlook Mobile Full-Screen Reading View */
+.mobile-reading-pane {
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  width: 100%;
+  height: 100%;
+}
+
+.mobile-reading-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: calc(52px + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) 8px 0 6px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--fg-primary);
+  flex-shrink: 0;
+}
+
+.mobile-reading-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.mobile-reading-pane .reading-header {
+  padding: 14px 16px 12px 16px;
+}
+
+.mobile-reading-pane .reading-subject {
+  font-size: 17px;
+}
+
+.mobile-reading-pane .reading-quick-reply {
+  padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px)) 14px;
+  justify-content: space-around;
+}
+
+.mobile-reading-pane .reading-quick-reply .btn-secondary,
+.mobile-reading-pane .reading-quick-reply .btn-primary {
+  flex: 1;
+  justify-content: center;
+  height: 38px;
+}
+
+/* Outlook Mobile Floating Action Button (FAB) */
+.mobile-fab {
+  position: fixed;
+  right: 16px;
+  bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+  height: 52px;
+  padding: 0 20px;
+  border-radius: 16px;
+  border: none;
+  background: var(--brand);
+  color: #ffffff;
+  font-size: 14.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  box-shadow: 0 6px 20px rgba(15, 108, 189, 0.38);
+  cursor: pointer;
+  z-index: 90;
+}
+
+.mobile-fab:active {
+  transform: scale(0.97);
+  background: var(--brand-active);
+}
+
+/* Outlook Mobile Bottom Navigation Bar */
+.mobile-bottom-nav {
+  display: flex;
+  align-items: stretch;
+  min-height: calc(58px + env(safe-area-inset-bottom, 0px));
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  background: var(--bg-surface);
+  border-top: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+  user-select: none;
+  z-index: 80;
+}
+
+.mobile-nav-tab {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--fg-secondary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 6px 4px;
+}
+
+.mobile-nav-tab.active {
+  color: var(--brand);
+  font-weight: 700;
+}
+
+.mobile-nav-icon-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mobile-nav-badge {
+  position: absolute;
+  top: -5px;
+  right: -11px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--brand);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Outlook Mobile Dual-Column Slide-Over Navigation Drawer */
+.mobile-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.48);
+  z-index: 220;
+  display: flex;
+}
+
+.mobile-drawer {
+  width: min(86vw, 340px);
+  height: 100%;
+  background: var(--bg-surface);
+  display: flex;
+  box-shadow: var(--shadow-lg);
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  animation: drawerSlideIn 0.18s ease-out;
+}
+
+@keyframes drawerSlideIn {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+.mobile-drawer-rail {
+  width: 60px;
+  background: var(--bg-rail);
+  border-right: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 0;
+  flex-shrink: 0;
+}
+
+.mobile-drawer-rail-accounts,
+.mobile-drawer-rail-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.mobile-rail-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.mobile-rail-avatar.active {
+  box-shadow: 0 0 0 2.5px var(--bg-surface), 0 0 0 4.5px var(--brand);
+}
+
+.mobile-rail-action {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--fg-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.mobile-drawer-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.mobile-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 14px 12px 12px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.mobile-drawer-account-name {
+  font-size: 15px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mobile-drawer-account-email {
+  font-size: 12px;
+  color: var(--fg-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mobile-drawer-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 8px 18px 8px;
+}
+
+.mobile-drawer-section {
+  margin-bottom: 12px;
+}
+
+.mobile-drawer-section-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--fg-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.mobile-folder-item {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 11px 12px;
+  border-radius: var(--radius-md);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 14.5px;
+  color: var(--fg-primary);
+  cursor: pointer;
+  text-align: left;
+}
+
+.mobile-folder-item.active {
+  background: var(--brand-subtle);
+  color: var(--brand);
+  font-weight: 600;
+}
+
+/* Mobile Responsive Overrides for Calendar, People & Full-Screen Sheets */
+@media (max-width: 768px) {
+  .modal-backdrop {
+    padding: 0;
+    align-items: stretch;
+  }
+
+  .modal-card,
+  .modal-card.compose-card {
+    max-width: 100%;
+    width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: none;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .form-grid-2,
+  .provider-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .calendar-shell {
+    flex-direction: column-reverse;
+    padding: 0;
+    gap: 0;
+    overflow-y: auto;
+  }
+
+  .calendar-sidebar {
+    width: 100%;
+    border: none;
+    border-top: 1px solid var(--border-subtle);
+    border-radius: 0;
+  }
+
+  .calendar-main {
+    border: none;
+    border-radius: 0;
+    min-height: 360px;
+  }
+
+  .calendar-day-cell {
+    min-height: 54px;
+    padding: 4px;
+  }
+
+  .mobile-contacts-shell {
+    padding: 0;
+    gap: 0;
+  }
+
+  .mobile-contacts-shell .contacts-list-pane,
+  .mobile-contacts-shell .contacts-detail-pane {
+    width: 100%;
+    border: none;
+    border-radius: 0;
+  }
+
+  .toast-bar {
+    left: 16px;
+    right: 16px;
+    bottom: calc(70px + env(safe-area-inset-bottom, 0px));
+    justify-content: center;
+  }
+}

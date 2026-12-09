@@ -5,8 +5,13 @@ use chrono::Utc;
 use imap::types::Flag;
 use imap::Authenticator;
 use mail_parser::{Address, MessageParser, MimeHeaders};
-use native_tls::TlsConnector;
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
+use std::sync::Arc;
+
+type TlsImapStream = StreamOwned<ClientConnection, TcpStream>;
 
 struct XOAuth2Auth {
     user: String,
@@ -21,21 +26,77 @@ impl Authenticator for XOAuth2Auth {
     }
 }
 
+fn build_tls_config() -> Result<Arc<ClientConfig>, String> {
+    let root_store = RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    let config = ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| format!("TLS protocol config error: {e}"))?
+    .with_root_certificates(root_store)
+    .with_no_client_auth();
+    Ok(Arc::new(config))
+}
+
 fn connect_imap(
     secrets: &AccountSecrets,
     oauth_token: Option<&str>,
-) -> Result<imap::Session<native_tls::TlsStream<TcpStream>>, String> {
+) -> Result<imap::Session<TlsImapStream>, String> {
     let a = &secrets.account;
-    let tls = TlsConnector::builder()
-        .build()
-        .map_err(|e| format!("TLS initialization failed: {e}"))?;
+    let tls_config = build_tls_config()?;
+    let server_name = ServerName::try_from(a.imap_host.clone())
+        .map_err(|e| format!("Invalid IMAP hostname '{}': {e}", a.imap_host))?;
+
+    let tcp = TcpStream::connect((a.imap_host.as_str(), a.imap_port)).map_err(|e| {
+        format!(
+            "IMAP TCP connection failed ({}:{}): {e}",
+            a.imap_host, a.imap_port
+        )
+    })?;
 
     let client = if a.imap_security.eq_ignore_ascii_case("starttls") {
-        imap::connect_starttls((a.imap_host.as_str(), a.imap_port), &a.imap_host, &tls)
-            .map_err(|e| format!("IMAP STARTTLS connection failed ({}:{}): {e}", a.imap_host, a.imap_port))?
+        let mut reader = BufReader::new(tcp);
+        let mut greeting = String::new();
+        reader
+            .read_line(&mut greeting)
+            .map_err(|e| format!("IMAP STARTTLS greeting error: {e}"))?;
+        reader
+            .get_mut()
+            .write_all(b"A001 STARTTLS\r\n")
+            .map_err(|e| format!("IMAP STARTTLS write error: {e}"))?;
+        let mut resp = String::new();
+        loop {
+            resp.clear();
+            let n = reader
+                .read_line(&mut resp)
+                .map_err(|e| format!("IMAP STARTTLS response error: {e}"))?;
+            if n == 0 {
+                return Err("IMAP server closed connection during STARTTLS".to_string());
+            }
+            if resp.starts_with("A001 ") {
+                if !resp.starts_with("A001 OK") {
+                    return Err(format!("IMAP STARTTLS rejected: {}", resp.trim()));
+                }
+                break;
+            }
+        }
+        let plain_tcp = reader.into_inner();
+        let tls_conn = ClientConnection::new(tls_config, server_name)
+            .map_err(|e| format!("IMAP STARTTLS handshake init failed: {e}"))?;
+        imap::Client::new(StreamOwned::new(tls_conn, plain_tcp))
     } else {
-        imap::connect((a.imap_host.as_str(), a.imap_port), &a.imap_host, &tls)
-            .map_err(|e| format!("IMAP TLS connection failed ({}:{}): {e}", a.imap_host, a.imap_port))?
+        let tls_conn = ClientConnection::new(tls_config, server_name)
+            .map_err(|e| format!("IMAP TLS handshake init failed: {e}"))?;
+        let mut c = imap::Client::new(StreamOwned::new(tls_conn, tcp));
+        c.read_greeting().map_err(|e| {
+            format!(
+                "IMAP TLS greeting failed ({}:{}): {e}",
+                a.imap_host, a.imap_port
+            )
+        })?;
+        c
     };
 
     if a.auth_type == "oauth2" {

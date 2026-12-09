@@ -1,10 +1,12 @@
 # Horizon Mail
 
-A cross-platform **Outlook-modeled** desktop email client built with **TypeScript, React, Vite, and Tauri v2** for **Windows, macOS, and Linux**.
+A cross-platform **Outlook-modeled** desktop & Android email client built with **TypeScript, React, Vite, and Tauri v2** for **Windows, macOS, Linux, and Android**.
 
 ## Key Features
 
-- **Outlook Fluent UI (Light & Dark Themes):** Top search header, Command Ribbon (`New mail`, Delete, Archive, Move to, Reply, Reply all, Forward, Read/Unread, Flag, Pin, Sync), far-left App Rail (Mail, Calendar, People, Settings), and configurable Right or Bottom reading pane.
+- **Outlook Fluent UI (Desktop + Outlook Mobile on Android):**
+  - **Desktop:** Top search header, Command Ribbon (`New mail`, Delete, Archive, Move to, Reply, Reply all, Forward, Read/Unread, Flag, Pin, Sync), far-left App Rail (Mail, Calendar, People, Settings), and configurable Right or Bottom reading pane.
+  - **Android / Mobile (Outlook Mobile Template):** Compact top app bar with account avatar drawer trigger, dual-column Account + Folder slide-over navigation drawer, Focused/Other segmented bar, touch swipe actions (swipe right to toggle Read/Unread, swipe left to Delete), full-screen Reading View with back navigation, floating **New mail** button, and bottom tab navigation (`Mail`, `Calendar`, `People`, `Search`).
 - **3-Pane Mail Workspace:**
   - Multi-account folder tree with **Favorites** and unread counters.
   - **Focused / Other** inbox triage tabs (with Move to Focused/Other action) + quick filters (`All`, `Unread`, `Flagged`, `Has attachments`) and inline hover actions.
@@ -35,7 +37,7 @@ npm install
 npm run tauri dev
 ```
 
-### Build Native Installers (Windows / macOS / Linux)
+### Build Native Installers (Windows / macOS / Linux / Android)
 ```bash
 npm run tauri build
 ```
@@ -43,6 +45,11 @@ Output installers are written to `src-tauri/target/release/bundle/`:
 - **Windows:** `.msi` and `.exe` (NSIS)
 - **macOS:** `.dmg` and `.app`
 - **Linux:** `.deb`, `.AppImage`, and `.rpm`
+- **Android (`.apk`):** Built automatically in GitHub Actions (`horizon-mail-android-arm64`), or locally with Android SDK/NDK installed via:
+  ```bash
+  npx tauri android init
+  npx tauri android build --apk --target aarch64
+  ```
 
 ---
 
