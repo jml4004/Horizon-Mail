@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Check, Copy, KeyRound, Plus, Trash2, X } from "lucide-react";
+import { Bell, Check, Copy, KeyRound, Plus, Trash2, X } from "lucide-react";
 import type { Account, AppSettings } from "../types/mail";
 
 interface SettingsModalProps {
@@ -10,6 +10,7 @@ interface SettingsModalProps {
   onSaveSettings: (s: AppSettings) => Promise<void>;
   onDeleteAccount: (accountId: string) => Promise<void>;
   onOpenAddAccount: () => void;
+  onSendTestNotification: () => Promise<void>;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -20,6 +21,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSaveSettings,
   onDeleteAccount,
   onOpenAddAccount,
+  onSendTestNotification,
 }) => {
   const [tab, setTab] = useState<"general" | "oauth" | "accounts">(initialTab);
   const [draft, setDraft] = useState<AppSettings>({ ...settings });
@@ -132,6 +134,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <option value={15}>Every 15 minutes</option>
                   <option value={30}>Every 30 minutes</option>
                 </select>
+              </div>
+
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                  flexWrap: "wrap",
+                  padding: "10px 12px",
+                  border: "1px solid var(--border-subtle)",
+                  borderRadius: "var(--radius-md)",
+                  background: "var(--bg-subtle)",
+                }}
+              >
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+                  <input
+                    type="checkbox"
+                    checked={draft.notificationsEnabled}
+                    onChange={(e) =>
+                      setDraft({ ...draft, notificationsEnabled: e.target.checked })
+                    }
+                  />
+                  Notify me when new emails arrive (with Read / Delete actions)
+                </label>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ height: 28, fontSize: 12 }}
+                  onClick={onSendTestNotification}
+                >
+                  <Bell size={13} />
+                  Test notification
+                </button>
               </div>
 
               <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>

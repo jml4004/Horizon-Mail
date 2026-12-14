@@ -160,6 +160,7 @@ jobs:
           for perm in [
               "android.permission.INTERNET",
               "android.permission.ACCESS_NETWORK_STATE",
+              "android.permission.POST_NOTIFICATIONS",
           ]:
               if perm not in txt:
                   txt = txt.replace("<application", f"<uses-permission android:name=\"{perm}\" />\n    <application", 1)

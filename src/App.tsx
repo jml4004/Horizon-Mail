@@ -33,6 +33,12 @@ import type {
   StartOAuthInput,
 } from "./types/mail";
 import { formatFullDate } from "./utils/format";
+import {
+  ensureNotificationPermission,
+  initMailNotifications,
+  notifyNewMessages,
+  sendTestMailNotification,
+} from "./utils/notifications";
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "light",
@@ -40,6 +46,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   blockRemoteImages: true,
   signatureHtml: "",
   autoSyncMinutes: 5,
+  notificationsEnabled: true,
   microsoftClientId: "",
   microsoftTenantId: "common",
   googleClientId: "",
@@ -510,18 +517,32 @@ export const App: React.FC = () => {
     setIsSyncing(true);
     try {
       let summaryMsg = "Synced.";
+      const arrived: MessageSummary[] = [];
       for (const acc of accounts) {
         const res = await mailApi.syncAccount(acc.id);
         summaryMsg = res.statusMessage;
+        if (res.newInboxMessages && res.newInboxMessages.length > 0) {
+          arrived.push(...res.newInboxMessages);
+        }
       }
       await Promise.all([refreshMessages(), refreshFoldersOnly()]);
+      if (settings.notificationsEnabled && arrived.length > 0) {
+        await notifyNewMessages(arrived);
+      }
       showToast(summaryMsg);
     } catch (err) {
       showToast(`Sync error: ${String(err)}`);
     } finally {
       setIsSyncing(false);
     }
-  }, [accounts, isSyncing, refreshFoldersOnly, refreshMessages, showToast]);
+  }, [
+    accounts,
+    isSyncing,
+    refreshFoldersOnly,
+    refreshMessages,
+    settings.notificationsEnabled,
+    showToast,
+  ]);
 
   // Background periodic auto-sync for live IMAP/OAuth2 accounts
   useEffect(() => {
@@ -532,12 +553,19 @@ export const App: React.FC = () => {
     const intervalId = window.setInterval(async () => {
       try {
         let totalNew = 0;
+        const arrived: MessageSummary[] = [];
         for (const acc of liveAccounts) {
           const res = await mailApi.syncAccount(acc.id);
           totalNew += res.newMessages;
+          if (res.newInboxMessages && res.newInboxMessages.length > 0) {
+            arrived.push(...res.newInboxMessages);
+          }
         }
         if (totalNew > 0) {
           await Promise.all([refreshMessages(), refreshFoldersOnly()]);
+          if (settings.notificationsEnabled && arrived.length > 0) {
+            await notifyNewMessages(arrived);
+          }
           showToast(
             `${totalNew} new ${totalNew === 1 ? "message" : "messages"} received.`
           );
@@ -548,7 +576,71 @@ export const App: React.FC = () => {
     }, mins * 60_000);
 
     return () => window.clearInterval(intervalId);
-  }, [accounts, settings.autoSyncMinutes, refreshFoldersOnly, refreshMessages, showToast]);
+  }, [
+    accounts,
+    settings.autoSyncMinutes,
+    settings.notificationsEnabled,
+    refreshFoldersOnly,
+    refreshMessages,
+    showToast,
+  ]);
+
+  // Native OS / Android notifications setup + Mark-as-read / Delete action handlers
+  const refreshMessagesRef = useRef(refreshMessages);
+  const refreshFoldersRef = useRef(refreshFoldersOnly);
+  const isMobileRef = useRef(isMobile);
+  refreshMessagesRef.current = refreshMessages;
+  refreshFoldersRef.current = refreshFoldersOnly;
+  isMobileRef.current = isMobile;
+
+  useEffect(() => {
+    let cleanup: (() => void) | null = null;
+    initMailNotifications({
+      onMarkRead: async (messageId) => {
+        await mailApi.updateMessageFlags(messageId, { isRead: true });
+        await Promise.all([
+          refreshMessagesRef.current(),
+          refreshFoldersRef.current(),
+        ]);
+        showToast("Marked as read.");
+      },
+      onDelete: async (messageId) => {
+        const permanent = await mailApi.deleteMessage(messageId);
+        await Promise.all([
+          refreshMessagesRef.current(),
+          refreshFoldersRef.current(),
+        ]);
+        showToast(
+          permanent ? "Message permanently deleted." : "Message moved to Deleted Items."
+        );
+      },
+      onOpen: (messageId, folderId) => {
+        setActiveModule("mail");
+        if (folderId) {
+          setSelectedFolderId(folderId);
+        }
+        setSelectedMessageId(messageId);
+        if (isMobileRef.current) {
+          setMobileReadingOpen(true);
+        }
+      },
+    })
+      .then((unlisten) => {
+        cleanup = unlisten;
+      })
+      .catch(() => {});
+
+    return () => {
+      cleanup?.();
+    };
+  }, [showToast]);
+
+  // Request OS notification permission once notifications are enabled
+  useEffect(() => {
+    if (settings.notificationsEnabled) {
+      ensureNotificationPermission().catch(() => {});
+    }
+  }, [settings.notificationsEnabled]);
 
   const handleDownloadAttachment = useCallback(
     async (att: AttachmentMeta) => {
@@ -1026,10 +1118,22 @@ export const App: React.FC = () => {
           onSaveSettings={async (next) => {
             const saved = await mailApi.saveSettings(next);
             setSettings(saved);
+            if (saved.notificationsEnabled) {
+              await ensureNotificationPermission();
+            }
             showToast("Settings saved.");
           }}
           onDeleteAccount={handleDeleteAccount}
           onOpenAddAccount={() => setAddAccountOpen(true)}
+          onSendTestNotification={async () => {
+            const sample = messages.find((m) => !m.isRead) || messages[0];
+            const ok = await sendTestMailNotification(sample);
+            showToast(
+              ok
+                ? "Test notification sent!"
+                : "Notifications permission denied or unavailable."
+            );
+          }}
         />
       )}
 

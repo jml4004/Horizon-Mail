@@ -1,5 +1,5 @@
 use crate::db::Database;
-use crate::models::{AccountSecrets, AttachmentPayload, EmailAddress, SyncResult};
+use crate::models::{AccountSecrets, AttachmentPayload, EmailAddress, MessageSummary, SyncResult};
 use base64::Engine;
 use chrono::Utc;
 use imap::types::Flag;
@@ -219,10 +219,11 @@ pub fn sync_imap_account(
     max_per_folder: u32,
 ) -> Result<SyncResult, String> {
     let account_id = &secrets.account.id;
+    let is_initial_sync = secrets.account.last_synced_at.is_none();
     let mut session = connect_imap(secrets, oauth_token)?;
 
     // Discover remote folders
-    let mut folder_targets: Vec<(String, String)> = Vec::new();
+    let mut folder_targets: Vec<(String, String, &'static str)> = Vec::new();
     if let Ok(names) = session.list(Some(""), Some("*")) {
         for item in names.iter() {
             let remote = item.name().to_string();
@@ -232,20 +233,21 @@ pub fn sync_imap_account(
             let (role, display_name, sort_order) = classify_folder(&remote);
             let fid = db.upsert_folder(account_id, &display_name, &remote, role, sort_order)?;
             if matches!(role, "inbox" | "sent" | "drafts" | "archive" | "junk" | "trash") {
-                folder_targets.push((fid, remote));
+                folder_targets.push((fid, remote, role));
             }
         }
     }
 
     if folder_targets.is_empty() {
         let fid = db.upsert_folder(account_id, "Inbox", "INBOX", "inbox", 1)?;
-        folder_targets.push((fid, "INBOX".to_string()));
+        folder_targets.push((fid, "INBOX".to_string(), "inbox"));
     }
 
     let mut total_new = 0usize;
     let mut synced_folders = 0usize;
+    let mut new_inbox_messages: Vec<MessageSummary> = Vec::new();
 
-    for (folder_id, remote_name) in folder_targets {
+    for (folder_id, remote_name, role) in folder_targets {
         let Ok(mailbox) = session.select(&remote_name) else {
             continue;
         };
@@ -341,7 +343,7 @@ pub fn sync_imap_account(
                 }
             }
 
-            if let Ok((_, is_new)) = db.upsert_message_with_status(
+            if let Ok((saved_id, is_new)) = db.upsert_message_with_status(
                 account_id,
                 &folder_id,
                 uid,
@@ -366,6 +368,28 @@ pub fn sync_imap_account(
             ) {
                 if is_new {
                     total_new += 1;
+                    if !is_initial_sync && role == "inbox" && !is_read {
+                        new_inbox_messages.push(MessageSummary {
+                            id: saved_id,
+                            account_id: account_id.clone(),
+                            folder_id: folder_id.clone(),
+                            remote_uid: uid,
+                            message_id: message_id.clone(),
+                            thread_id: thread_id.clone(),
+                            from_name: from_name.clone(),
+                            from_email: from_email.clone(),
+                            to: to.clone(),
+                            subject: subject.clone(),
+                            snippet: snippet.clone(),
+                            date_iso: date_iso.clone(),
+                            is_read,
+                            is_flagged,
+                            is_pinned: false,
+                            is_focused,
+                            has_attachments: !attachments.is_empty(),
+                            categories: Vec::new(),
+                        });
+                    }
                 }
             }
         }
@@ -383,6 +407,7 @@ pub fn sync_imap_account(
         } else {
             format!("Synced {synced_folders} folders ({total_new} new messages).")
         },
+        new_inbox_messages,
     })
 }
 

@@ -143,6 +143,7 @@ pub async fn sync_account(
             new_messages: 0,
             synced_folders: 6,
             status_message: "Demo account is up to date.".to_string(),
+            new_inbox_messages: Vec::new(),
         });
     }
 

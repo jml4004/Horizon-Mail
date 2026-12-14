@@ -27,6 +27,7 @@ let settingsStore: AppSettings = {
   signatureHtml:
     '<p style="color:#605E5C;font-size:13px;">Best regards,<br/><strong>Alex Rivera</strong><br/>Sent from Horizon Mail</p>',
   autoSyncMinutes: 5,
+  notificationsEnabled: true,
   microsoftClientId: "",
   microsoftTenantId: "common",
   googleClientId: "",
@@ -250,6 +251,7 @@ export const browserFallbackApi = {
     newMessages: 0,
     syncedFolders: folderDefs.length,
     statusMessage: "Preview mode is up to date.",
+    newInboxMessages: [],
   }),
 
   listFolders: async (accountId?: string): Promise<Folder[]> => {

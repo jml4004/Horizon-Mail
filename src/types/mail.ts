@@ -114,6 +114,7 @@ export interface SyncResult {
   newMessages: number;
   syncedFolders: number;
   statusMessage: string;
+  newInboxMessages?: MessageSummary[];
 }
 
 export interface CalendarEvent {
@@ -172,6 +173,7 @@ export interface AppSettings {
   blockRemoteImages: boolean;
   signatureHtml: string;
   autoSyncMinutes: number;
+  notificationsEnabled: boolean;
   microsoftClientId: string;
   microsoftTenantId: string;
   googleClientId: string;

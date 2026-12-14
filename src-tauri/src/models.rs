@@ -147,6 +147,8 @@ pub struct SyncResult {
     pub new_messages: usize,
     pub synced_folders: usize,
     pub status_message: String,
+    #[serde(default)]
+    pub new_inbox_messages: Vec<MessageSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -211,6 +213,10 @@ fn default_auto_sync_minutes() -> u32 {
     5
 }
 
+fn default_notifications_enabled() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -220,6 +226,8 @@ pub struct AppSettings {
     pub signature_html: String,
     #[serde(default = "default_auto_sync_minutes")]
     pub auto_sync_minutes: u32,
+    #[serde(default = "default_notifications_enabled")]
+    pub notifications_enabled: bool,
     pub microsoft_client_id: String,
     pub microsoft_tenant_id: String,
     pub google_client_id: String,

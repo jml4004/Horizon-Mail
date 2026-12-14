@@ -207,6 +207,7 @@ impl Database {
                 "<p style=\"color:#605E5C;font-size:13px;\">Best regards,<br/><strong>Alex Rivera</strong><br/>Sent from Horizon Mail</p>",
             ),
             auto_sync_minutes: get_val("auto_sync_minutes", "5").parse::<u32>().unwrap_or(5),
+            notifications_enabled: get_val("notifications_enabled", "true") == "true",
             microsoft_client_id: get_non_empty("microsoft_client_id", BUNDLED_MICROSOFT_CLIENT_ID),
             microsoft_tenant_id: get_non_empty("microsoft_tenant_id", default_tenant),
             google_client_id: get_non_empty("google_client_id", BUNDLED_GOOGLE_CLIENT_ID),
@@ -230,6 +231,14 @@ impl Database {
             ),
             ("signature_html", settings.signature_html.clone()),
             ("auto_sync_minutes", settings.auto_sync_minutes.to_string()),
+            (
+                "notifications_enabled",
+                if settings.notifications_enabled {
+                    "true".to_string()
+                } else {
+                    "false".to_string()
+                },
+            ),
             ("microsoft_client_id", settings.microsoft_client_id.trim().to_string()),
             (
                 "microsoft_tenant_id",
