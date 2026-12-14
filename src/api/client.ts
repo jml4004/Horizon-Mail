@@ -85,6 +85,9 @@ const tauriApi = {
     invoke<Contact>("save_contact", { input }),
   deleteContact: (contactId: string) =>
     invoke<void>("delete_contact", { contactId }),
+
+  openExternalUrl: (url: string) =>
+    invoke<void>("open_external_url", { url }),
 };
 
 export type MailApi = typeof tauriApi;

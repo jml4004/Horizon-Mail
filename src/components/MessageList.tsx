@@ -1,5 +1,6 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
+  Check,
   Flag,
   MailCheck,
   MailOpen,
@@ -14,6 +15,7 @@ interface MessageListProps {
   folder?: Folder;
   messages: MessageSummary[];
   selectedMessageId: string | null;
+  selectedIds?: string[];
   activeTab: "focused" | "other";
   activeFilter: "all" | "unread" | "flagged" | "attachments";
   searchQuery: string;
@@ -22,6 +24,7 @@ interface MessageListProps {
   onTabChange: (tab: "focused" | "other") => void;
   onFilterChange: (filter: "all" | "unread" | "flagged" | "attachments") => void;
   onSelectMessage: (msg: MessageSummary) => void;
+  onToggleSelectId?: (id: string) => void;
   onDoubleClickMessage?: (msg: MessageSummary) => void;
   onQuickToggleRead: (msg: MessageSummary) => void;
   onQuickToggleFlag: (msg: MessageSummary) => void;
@@ -30,11 +33,14 @@ interface MessageListProps {
 }
 
 const SWIPE_THRESHOLD = 72;
+const LONG_PRESS_MS = 420;
+const MOVE_CANCEL_PX = 10;
 
 export const MessageList: React.FC<MessageListProps> = ({
   folder,
   messages,
   selectedMessageId,
+  selectedIds = [],
   activeTab,
   activeFilter,
   searchQuery,
@@ -43,6 +49,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   onTabChange,
   onFilterChange,
   onSelectMessage,
+  onToggleSelectId,
   onDoubleClickMessage,
   onQuickToggleRead,
   onQuickToggleFlag,
@@ -50,14 +57,51 @@ export const MessageList: React.FC<MessageListProps> = ({
   onQuickDelete,
 }) => {
   const showFocusedTabs = folder?.role === "inbox" && !searchQuery.trim();
+  const isSelectionMode = selectedIds.length > 0;
   const [swipingId, setSwipingId] = useState<string | null>(null);
   const [swipeDx, setSwipeDx] = useState(0);
-  const touchStartRef = useRef<{ x: number; y: number; id: string; locked: "h" | "v" | null } | null>(null);
+
+  const touchStartRef = useRef<{
+    x: number;
+    y: number;
+    id: string;
+    locked: "h" | "v" | null;
+  } | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressTriggeredRef = useRef(false);
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => clearLongPress();
+  }, []);
 
   const handleTouchStart = (e: React.TouchEvent, msgId: string) => {
     if (!isMobile || e.touches.length !== 1) return;
+    clearLongPress();
+    longPressTriggeredRef.current = false;
     const t = e.touches[0];
     touchStartRef.current = { x: t.clientX, y: t.clientY, id: msgId, locked: null };
+
+    if (!isSelectionMode && onToggleSelectId) {
+      longPressTimerRef.current = window.setTimeout(() => {
+        longPressTimerRef.current = null;
+        longPressTriggeredRef.current = true;
+        if (typeof navigator !== "undefined" && "vibrate" in navigator) {
+          try {
+            navigator.vibrate(25);
+          } catch {
+            // Ignore vibration failures
+          }
+        }
+        onToggleSelectId(msgId);
+      }, LONG_PRESS_MS);
+    }
   };
 
   const handleTouchMove = (e: React.TouchEvent, msgId: string) => {
@@ -67,11 +111,18 @@ export const MessageList: React.FC<MessageListProps> = ({
     const dx = t.clientX - start.x;
     const dy = t.clientY - start.y;
 
+    if (Math.abs(dx) > MOVE_CANCEL_PX || Math.abs(dy) > MOVE_CANCEL_PX) {
+      clearLongPress();
+    }
+
+    // Disable horizontal swipe while in bulk-selection mode
+    if (isSelectionMode || longPressTriggeredRef.current) return;
+
     if (!start.locked) {
-      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      if (Math.abs(dx) > MOVE_CANCEL_PX && Math.abs(dx) > Math.abs(dy) * 1.2) {
         start.locked = "h";
         setSwipingId(msgId);
-      } else if (Math.abs(dy) > 10) {
+      } else if (Math.abs(dy) > MOVE_CANCEL_PX) {
         start.locked = "v";
         return;
       } else {
@@ -85,11 +136,12 @@ export const MessageList: React.FC<MessageListProps> = ({
   };
 
   const handleTouchEnd = (msg: MessageSummary) => {
+    clearLongPress();
     const start = touchStartRef.current;
     touchStartRef.current = null;
     if (!isMobile || !start || start.id !== msg.id) return;
 
-    if (start.locked === "h") {
+    if (!isSelectionMode && !longPressTriggeredRef.current && start.locked === "h") {
       if (swipeDx <= -SWIPE_THRESHOLD) {
         onQuickDelete(msg);
       } else if (swipeDx >= SWIPE_THRESHOLD) {
@@ -98,6 +150,25 @@ export const MessageList: React.FC<MessageListProps> = ({
     }
     setSwipingId(null);
     setSwipeDx(0);
+  };
+
+  const handleTouchCancel = () => {
+    clearLongPress();
+    touchStartRef.current = null;
+    setSwipingId(null);
+    setSwipeDx(0);
+  };
+
+  const handleRowClick = (msg: MessageSummary) => {
+    if (longPressTriggeredRef.current) {
+      longPressTriggeredRef.current = false;
+      return;
+    }
+    if (isSelectionMode && onToggleSelectId) {
+      onToggleSelectId(msg.id);
+      return;
+    }
+    onSelectMessage(msg);
   };
 
   return (
@@ -186,6 +257,7 @@ export const MessageList: React.FC<MessageListProps> = ({
         ) : (
           messages.map((msg) => {
             const isSelected = !isMobile && msg.id === selectedMessageId;
+            const isBulkSelected = selectedIds.includes(msg.id);
             const isSwiping = swipingId === msg.id;
             const dx = isSwiping ? swipeDx : 0;
             const swipeDir = dx > 12 ? "right" : dx < -12 ? "left" : null;
@@ -211,7 +283,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                 <div
                   className={`message-row ${!msg.isRead ? "unread" : ""} ${
                     isSelected ? "selected" : ""
-                  }`}
+                  } ${isBulkSelected ? "bulk-selected" : ""}`}
                   style={
                     isMobile
                       ? {
@@ -223,22 +295,47 @@ export const MessageList: React.FC<MessageListProps> = ({
                   onTouchStart={(e) => handleTouchStart(e, msg.id)}
                   onTouchMove={(e) => handleTouchMove(e, msg.id)}
                   onTouchEnd={() => handleTouchEnd(msg)}
-                  onClick={() => onSelectMessage(msg)}
-                  onDoubleClick={() => onDoubleClickMessage?.(msg)}
+                  onTouchCancel={handleTouchCancel}
+                  onContextMenu={(e) => {
+                    if (isMobile) {
+                      e.preventDefault();
+                    }
+                  }}
+                  onClick={() => handleRowClick(msg)}
+                  onDoubleClick={() => {
+                    if (!isSelectionMode) onDoubleClickMessage?.(msg);
+                  }}
                   role="button"
                   tabIndex={0}
+                  aria-selected={isBulkSelected || isSelected}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
-                      onSelectMessage(msg);
+                      handleRowClick(msg);
                     }
                   }}
                 >
                   <div
-                    className="message-avatar"
-                    style={{ background: colorForString(msg.fromEmail || msg.fromName) }}
+                    className={`message-avatar ${isBulkSelected ? "avatar-checked" : ""}`}
+                    style={
+                      isBulkSelected
+                        ? undefined
+                        : { background: colorForString(msg.fromEmail || msg.fromName) }
+                    }
+                    onClick={(e) => {
+                      if (isMobile && onToggleSelectId) {
+                        e.stopPropagation();
+                        clearLongPress();
+                        longPressTriggeredRef.current = false;
+                        onToggleSelectId(msg.id);
+                      }
+                    }}
                   >
-                    {getInitials(msg.fromName || msg.fromEmail)}
+                    {isBulkSelected ? (
+                      <Check size={18} strokeWidth={2.8} />
+                    ) : (
+                      getInitials(msg.fromName || msg.fromEmail)
+                    )}
                   </div>
 
                   <div className="message-row-body">

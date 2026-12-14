@@ -198,6 +198,7 @@ jobs:
             --out "dist-android/$APK_NAME" \
             dist-android/aligned.apk
           "$BUILD_TOOLS/apksigner" verify "dist-android/$APK_NAME"
+          rm -f dist-android/aligned.apk
           ls -lh "dist-android/$APK_NAME"
 
       - name: Upload Android APK artifact

@@ -538,3 +538,19 @@ pub fn save_contact(
 pub fn delete_contact(state: State<'_, AppState>, contact_id: String) -> Result<(), String> {
     state.db.delete_contact(&contact_id)
 }
+
+#[tauri::command]
+pub fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_lowercase();
+    if !(lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("tel:"))
+    {
+        return Err(format!("Blocked unsupported link protocol: {trimmed}"));
+    }
+    app.opener()
+        .open_url(trimmed, None::<&str>)
+        .map_err(|e| format!("Could not open link: {e}"))
+}

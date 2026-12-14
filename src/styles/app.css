@@ -1288,6 +1288,22 @@
   padding-left: 8px;
 }
 
+.mobile-top-bar.selection-mode {
+  background: var(--brand-active);
+  color: #ffffff;
+  padding-left: 8px;
+  gap: 8px;
+}
+
+.mobile-selection-count {
+  flex: 1;
+  font-size: 16px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .mobile-avatar-btn {
   width: 34px;
   height: 34px;
@@ -1466,6 +1482,20 @@
   background: var(--bg-surface);
   padding: 13px 16px;
   gap: 12px;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.message-row.bulk-selected,
+.mobile-message-list .message-row.bulk-selected {
+  background: var(--brand-subtle);
+}
+
+.message-avatar.avatar-checked {
+  background: var(--brand) !important;
+  color: #ffffff;
+  box-shadow: 0 0 0 2px var(--bg-surface);
 }
 
 .mobile-message-list .message-avatar {

@@ -478,4 +478,8 @@ export const browserFallbackApi = {
   deleteContact: async (contactId: string) => {
     contactsStore = contactsStore.filter((c) => c.id !== contactId);
   },
+
+  openExternalUrl: async (url: string) => {
+    window.open(url, "_blank", "noopener,noreferrer");
+  },
 };

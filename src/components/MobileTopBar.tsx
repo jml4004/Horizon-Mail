@@ -1,9 +1,15 @@
 import React from "react";
 import {
+  Archive,
   ArrowLeft,
+  CheckCheck,
   Filter,
+  Flag,
+  MailCheck,
+  MailOpen,
   RefreshCw,
   Search,
+  Trash2,
   X,
 } from "lucide-react";
 import type { Account, ActiveModule, Folder } from "../types/mail";
@@ -18,6 +24,9 @@ interface MobileTopBarProps {
   searchQuery: string;
   filterOpen: boolean;
   hasActiveFilter: boolean;
+  selectedCount: number;
+  allSelected: boolean;
+  anySelectedUnread: boolean;
   searchInputRef: React.RefObject<HTMLInputElement>;
   onOpenDrawer: () => void;
   onSync: () => void;
@@ -25,6 +34,12 @@ interface MobileTopBarProps {
   onOpenSearch: () => void;
   onCloseSearch: () => void;
   onSearchChange: (q: string) => void;
+  onClearSelection: () => void;
+  onToggleSelectAll: () => void;
+  onBulkArchive: () => void;
+  onBulkDelete: () => void;
+  onBulkToggleRead: () => void;
+  onBulkFlag: () => void;
 }
 
 export const MobileTopBar: React.FC<MobileTopBarProps> = ({
@@ -36,6 +51,9 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
   searchQuery,
   filterOpen,
   hasActiveFilter,
+  selectedCount,
+  allSelected,
+  anySelectedUnread,
   searchInputRef,
   onOpenDrawer,
   onSync,
@@ -43,6 +61,12 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
   onOpenSearch,
   onCloseSearch,
   onSearchChange,
+  onClearSelection,
+  onToggleSelectAll,
+  onBulkArchive,
+  onBulkDelete,
+  onBulkToggleRead,
+  onBulkFlag,
 }) => {
   const title =
     activeModule === "mail"
@@ -50,6 +74,69 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
       : activeModule === "calendar"
       ? "Calendar"
       : "People";
+
+  // Contextual Bulk Selection Mode Header (Outlook Mobile style)
+  if (activeModule === "mail" && selectedCount > 0) {
+    return (
+      <header className="mobile-top-bar selection-mode" role="toolbar" aria-label="Bulk mail actions">
+        <button
+          className="mobile-icon-btn"
+          onClick={onClearSelection}
+          aria-label="Cancel selection"
+          title="Cancel"
+        >
+          <X size={21} />
+        </button>
+
+        <div className="mobile-selection-count">
+          {selectedCount} selected
+        </div>
+
+        <div className="mobile-top-actions">
+          <button
+            className={`mobile-icon-btn ${allSelected ? "active-pill" : ""}`}
+            onClick={onToggleSelectAll}
+            aria-label={allSelected ? "Deselect all" : "Select all"}
+            title={allSelected ? "Deselect all" : "Select all"}
+          >
+            <CheckCheck size={19} />
+          </button>
+          <button
+            className="mobile-icon-btn"
+            onClick={onBulkToggleRead}
+            aria-label={anySelectedUnread ? "Mark selected read" : "Mark selected unread"}
+            title={anySelectedUnread ? "Mark read" : "Mark unread"}
+          >
+            {anySelectedUnread ? <MailCheck size={19} /> : <MailOpen size={19} />}
+          </button>
+          <button
+            className="mobile-icon-btn"
+            onClick={onBulkFlag}
+            aria-label="Flag selected"
+            title="Flag"
+          >
+            <Flag size={19} />
+          </button>
+          <button
+            className="mobile-icon-btn"
+            onClick={onBulkArchive}
+            aria-label="Archive selected"
+            title="Archive"
+          >
+            <Archive size={19} />
+          </button>
+          <button
+            className="mobile-icon-btn"
+            onClick={onBulkDelete}
+            aria-label="Delete selected"
+            title="Delete"
+          >
+            <Trash2 size={19} />
+          </button>
+        </div>
+      </header>
+    );
+  }
 
   if (searchOpen && activeModule === "mail") {
     return (

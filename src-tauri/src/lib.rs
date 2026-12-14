@@ -55,6 +55,7 @@ pub fn run() {
             commands::list_contacts,
             commands::save_contact,
             commands::delete_contact,
+            commands::open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Horizon Mail");

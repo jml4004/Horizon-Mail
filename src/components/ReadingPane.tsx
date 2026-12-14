@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DOMPurify from "dompurify";
 import {
   Archive,
@@ -46,6 +46,8 @@ interface ReadingPaneProps {
   onToggleFlag: (detail: MessageDetail) => void;
   onTogglePin: (detail: MessageDetail) => void;
   onDownloadAttachment: (att: AttachmentMeta) => void;
+  onOpenLink: (url: string) => void;
+  onComposeTo?: (email: string, subject?: string) => void;
 }
 
 export const ReadingPane: React.FC<ReadingPaneProps> = ({
@@ -67,14 +69,72 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
   onToggleFlag,
   onTogglePin,
   onDownloadAttachment,
+  onOpenLink,
+  onComposeTo,
 }) => {
   const [allowImagesForThisMsg, setAllowImagesForThisMsg] = useState(false);
   const [forceLightPaper, setForceLightPaper] = useState(false);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const cleanupClickRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     setAllowImagesForThisMsg(false);
     setForceLightPaper(false);
   }, [message?.summary.id]);
+
+  const attachIframeLinkHandler = useCallback(() => {
+    cleanupClickRef.current?.();
+    cleanupClickRef.current = null;
+    const doc = iframeRef.current?.contentDocument;
+    if (!doc) return;
+
+    const handleClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      const anchor = target?.closest("a[href]") as HTMLAnchorElement | null;
+      if (!anchor) return;
+      const rawHref = anchor.getAttribute("href")?.trim() || "";
+      if (!rawHref || rawHref.startsWith("#")) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      const lower = rawHref.toLowerCase();
+      if (lower.startsWith("mailto:")) {
+        const withoutPrefix = rawHref.slice(7);
+        const [addrPart, queryPart] = withoutPrefix.split("?");
+        const params = new URLSearchParams(queryPart || "");
+        const email = decodeURIComponent(addrPart || "").trim();
+        const subject = params.get("subject") || undefined;
+        if (email && onComposeTo) {
+          onComposeTo(email, subject);
+          return;
+        }
+        onOpenLink(rawHref);
+        return;
+      }
+
+      if (
+        lower.startsWith("https://") ||
+        lower.startsWith("http://") ||
+        lower.startsWith("tel:")
+      ) {
+        onOpenLink(rawHref);
+      } else if (rawHref.startsWith("//")) {
+        onOpenLink(`https:${rawHref}`);
+      }
+    };
+
+    doc.addEventListener("click", handleClick, true);
+    cleanupClickRef.current = () => {
+      doc.removeEventListener("click", handleClick, true);
+    };
+  }, [onComposeTo, onOpenLink]);
+
+  useEffect(() => {
+    return () => {
+      cleanupClickRef.current?.();
+    };
+  }, []);
 
   const useDarkPaper = theme === "dark" && !forceLightPaper;
 
@@ -148,7 +208,6 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
 <html>
 <head>
 <meta charset="utf-8" />
-<base target="_blank" />
 <style>
   body {
     margin: 20px 24px;
@@ -425,10 +484,12 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
         style={{ background: useDarkPaper ? "#1F1F1F" : "#FFFFFF" }}
       >
         <iframe
+          ref={iframeRef}
           className="reading-iframe"
           title="Email content"
-          sandbox="allow-popups allow-popups-to-escape-sandbox"
+          sandbox="allow-same-origin"
           srcDoc={safeSrcDoc}
+          onLoad={attachIframeLinkHandler}
         />
       </div>
 

@@ -63,11 +63,12 @@ export const App: React.FC = () => {
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
   const [selectedDetail, setSelectedDetail] = useState<MessageDetail | null>(null);
 
-  // Outlook Mobile navigation state
+  // Outlook Mobile navigation & bulk-selection state
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [mobileReadingOpen, setMobileReadingOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
@@ -170,6 +171,11 @@ export const App: React.FC = () => {
   useEffect(() => {
     refreshMessages().catch((err) => showToast(`Load messages error: ${String(err)}`));
   }, [refreshMessages, showToast]);
+
+  // Clear bulk selection when switching folder, tab, filter, or module
+  useEffect(() => {
+    setSelectedIds([]);
+  }, [selectedFolderId, activeTab, activeFilter, activeModule]);
 
   const refreshFoldersOnly = useCallback(async () => {
     const loadedFolders = await mailApi.listFolders();
@@ -343,6 +349,105 @@ export const App: React.FC = () => {
       );
     },
     [refreshMessages, refreshFoldersOnly, showToast]
+  );
+
+  const handleToggleSelectId = useCallback((id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  }, []);
+
+  const handleToggleSelectAll = useCallback(() => {
+    setSelectedIds((prev) => {
+      const visibleIds = messages.map((m) => m.id);
+      if (visibleIds.length > 0 && visibleIds.every((id) => prev.includes(id))) {
+        return [];
+      }
+      return visibleIds;
+    });
+  }, [messages]);
+
+  const handleBulkDelete = useCallback(async () => {
+    if (selectedIds.length === 0) return;
+    const ids = [...selectedIds];
+    setSelectedIds([]);
+    let permanentCount = 0;
+    for (const id of ids) {
+      const perm = await mailApi.deleteMessage(id);
+      if (perm) permanentCount += 1;
+    }
+    await Promise.all([refreshMessages(), refreshFoldersOnly()]);
+    showToast(
+      permanentCount === ids.length
+        ? `Permanently deleted ${ids.length} ${ids.length === 1 ? "message" : "messages"}.`
+        : `Moved ${ids.length} ${ids.length === 1 ? "message" : "messages"} to Deleted Items.`
+    );
+  }, [selectedIds, refreshMessages, refreshFoldersOnly, showToast]);
+
+  const handleBulkArchive = useCallback(async () => {
+    if (selectedIds.length === 0) return;
+    const ids = [...selectedIds];
+    setSelectedIds([]);
+    let archived = 0;
+    for (const id of ids) {
+      const msg = messages.find((m) => m.id === id);
+      if (!msg) continue;
+      const target = folders.find(
+        (f) => f.accountId === msg.accountId && f.role === "archive"
+      );
+      if (!target) continue;
+      await mailApi.moveMessage(id, target.id);
+      archived += 1;
+    }
+    await Promise.all([refreshMessages(), refreshFoldersOnly()]);
+    if (archived > 0) {
+      showToast(`Archived ${archived} ${archived === 1 ? "message" : "messages"}.`);
+    }
+  }, [selectedIds, messages, folders, refreshMessages, refreshFoldersOnly, showToast]);
+
+  const handleBulkToggleRead = useCallback(async () => {
+    if (selectedIds.length === 0) return;
+    const selectedMsgs = messages.filter((m) => selectedIds.includes(m.id));
+    const markRead = selectedMsgs.some((m) => !m.isRead);
+    const ids = [...selectedIds];
+    setSelectedIds([]);
+    for (const id of ids) {
+      await mailApi.updateMessageFlags(id, { isRead: markRead });
+    }
+    await Promise.all([refreshMessages(), refreshFoldersOnly()]);
+    showToast(
+      `Marked ${ids.length} ${ids.length === 1 ? "message" : "messages"} as ${
+        markRead ? "read" : "unread"
+      }.`
+    );
+  }, [selectedIds, messages, refreshMessages, refreshFoldersOnly, showToast]);
+
+  const handleBulkFlag = useCallback(async () => {
+    if (selectedIds.length === 0) return;
+    const selectedMsgs = messages.filter((m) => selectedIds.includes(m.id));
+    const nextFlag = selectedMsgs.some((m) => !m.isFlagged);
+    const ids = [...selectedIds];
+    setSelectedIds([]);
+    for (const id of ids) {
+      await mailApi.updateMessageFlags(id, { isFlagged: nextFlag });
+    }
+    await refreshMessages();
+    showToast(
+      `${nextFlag ? "Flagged" : "Unflagged"} ${ids.length} ${
+        ids.length === 1 ? "message" : "messages"
+      }.`
+    );
+  }, [selectedIds, messages, refreshMessages, showToast]);
+
+  const handleOpenExternalLink = useCallback(
+    async (url: string) => {
+      try {
+        await mailApi.openExternalUrl(url);
+      } catch (err) {
+        showToast(`Could not open link: ${String(err)}`);
+      }
+    },
+    [showToast]
   );
 
   const handleMoveToRole = useCallback(
@@ -587,6 +692,11 @@ export const App: React.FC = () => {
   };
 
   const showMobileReading = isMobile && activeModule === "mail" && mobileReadingOpen && Boolean(selectedDetail);
+  const allVisibleSelected =
+    messages.length > 0 && messages.every((m) => selectedIds.includes(m.id));
+  const anySelectedUnread = messages.some(
+    (m) => selectedIds.includes(m.id) && !m.isRead
+  );
 
   return (
     <div className={`app-shell ${isMobile ? "mobile-shell" : ""}`}>
@@ -601,12 +711,16 @@ export const App: React.FC = () => {
             searchQuery={searchQuery}
             filterOpen={mobileFilterOpen}
             hasActiveFilter={activeFilter !== "all"}
+            selectedCount={selectedIds.length}
+            allSelected={allVisibleSelected}
+            anySelectedUnread={anySelectedUnread}
             searchInputRef={searchInputRef}
             onOpenDrawer={() => setMobileDrawerOpen(true)}
             onSync={handleSyncAll}
             onToggleFilter={() => setMobileFilterOpen((v) => !v)}
             onOpenSearch={() => {
               setActiveModule("mail");
+              setSelectedIds([]);
               setMobileSearchOpen(true);
             }}
             onCloseSearch={() => {
@@ -614,6 +728,12 @@ export const App: React.FC = () => {
               setSearchQuery("");
             }}
             onSearchChange={setSearchQuery}
+            onClearSelection={() => setSelectedIds([])}
+            onToggleSelectAll={handleToggleSelectAll}
+            onBulkArchive={handleBulkArchive}
+            onBulkDelete={handleBulkDelete}
+            onBulkToggleRead={handleBulkToggleRead}
+            onBulkFlag={handleBulkFlag}
           />
         )
       ) : (
@@ -708,6 +828,7 @@ export const App: React.FC = () => {
                       folder={currentFolder}
                       messages={messages}
                       selectedMessageId={selectedMessageId}
+                      selectedIds={selectedIds}
                       activeTab={activeTab}
                       activeFilter={activeFilter}
                       searchQuery={searchQuery}
@@ -716,6 +837,7 @@ export const App: React.FC = () => {
                       onTabChange={setActiveTab}
                       onFilterChange={setActiveFilter}
                       onSelectMessage={handleSelectMessage}
+                      onToggleSelectId={handleToggleSelectId}
                       onDoubleClickMessage={async (m) => {
                         const folder = folders.find((f) => f.id === m.folderId);
                         if (folder?.role === "drafts" || m.categories.includes("Draft")) {
@@ -772,6 +894,10 @@ export const App: React.FC = () => {
                       onToggleFlag={(d) => handleToggleFlag(d.summary)}
                       onTogglePin={(d) => handleTogglePin(d.summary)}
                       onDownloadAttachment={handleDownloadAttachment}
+                      onOpenLink={handleOpenExternalLink}
+                      onComposeTo={(email, subject) => {
+                        openComposeNew({ to: email, subject });
+                      }}
                     />
                   )}
                 </div>
@@ -804,7 +930,7 @@ export const App: React.FC = () => {
       </div>
 
       {/* Outlook Mobile Floating New Mail Button */}
-      {isMobile && activeModule === "mail" && !showMobileReading && (
+      {isMobile && activeModule === "mail" && !showMobileReading && selectedIds.length === 0 && (
         <button
           className="mobile-fab"
           onClick={() => openComposeNew()}
