@@ -175,31 +175,52 @@ jobs:
           HORIZON_MICROSOFT_TENANT_ID: ${{ secrets.HORIZON_MICROSOFT_TENANT_ID }}
           HORIZON_GOOGLE_CLIENT_ID: ${{ secrets.HORIZON_GOOGLE_CLIENT_ID }}
           HORIZON_GOOGLE_CLIENT_SECRET: ${{ secrets.HORIZON_GOOGLE_CLIENT_SECRET }}
-        run: npx tauri android build --apk --target aarch64 --ci -- --locked
+        run: |
+          VER_CODE=$((1000 + GITHUB_RUN_NUMBER))
+          npx tauri android build --apk --target aarch64 --ci --config "{\"bundle\":{\"android\":{\"versionCode\":$VER_CODE}}}" -- --locked
 
       - name: Sign Android APK for direct sideloading
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
           RAW_APK=$(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
           echo "Found APK: $RAW_APK"
           mkdir -p dist-android
           "$BUILD_TOOLS/zipalign" -f -p 4 "$RAW_APK" dist-android/aligned.apk
-          keytool -genkeypair -v \
-            -keystore dist-android/horizon.keystore \
-            -alias horizon \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass horizonmail -keypass horizonmail \
-            -dname "CN=Horizon Mail, O=Horizon Mail, C=US"
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "Using persistent Android release keystore from GitHub Secrets."
+            echo "$ANDROID_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > dist-android/horizon.keystore
+            KS_PASS="$ANDROID_KEYSTORE_PASSWORD"
+            KEY_ALIAS="${ANDROID_KEY_ALIAS:-horizon}"
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set — generating a one-time keystore (future APKs will require uninstalling first)."
+            keytool -genkeypair -v \
+              -keystore dist-android/horizon.keystore \
+              -alias horizon \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass horizonmail -keypass horizonmail \
+              -dname "CN=Horizon Mail, O=Horizon Mail, C=US"
+            KS_PASS="horizonmail"
+            KEY_ALIAS="horizon"
+            KEY_PASS="horizonmail"
+          fi
+
           APK_NAME="Horizon-Mail-0.1.0-b${GITHUB_RUN_NUMBER}-android-arm64.apk"
           "$BUILD_TOOLS/apksigner" sign \
             --ks dist-android/horizon.keystore \
-            --ks-key-alias horizon \
-            --ks-pass pass:horizonmail \
-            --key-pass pass:horizonmail \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$KS_PASS" \
+            --key-pass "pass:$KEY_PASS" \
             --out "dist-android/$APK_NAME" \
             dist-android/aligned.apk
           "$BUILD_TOOLS/apksigner" verify "dist-android/$APK_NAME"
-          rm -f dist-android/aligned.apk
+          rm -f dist-android/aligned.apk dist-android/horizon.keystore
           ls -lh "dist-android/$APK_NAME"
 
       - name: Upload Android APK artifact
