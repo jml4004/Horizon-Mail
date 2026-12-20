@@ -284,7 +284,11 @@ export const browserFallbackApi = {
           const hay = `${s.subject} ${s.fromName} ${s.fromEmail} ${s.snippet} ${m.detail.bodyText}`.toLowerCase();
           if (!hay.includes(q)) return false;
         } else {
-          if (s.folderId !== filter.folderId) return false;
+          if (filter.folderId === "unified-inbox") {
+            if (s.folderId !== "f-inbox") return false;
+          } else if (s.folderId !== filter.folderId) {
+            return false;
+          }
           if (filter.tab === "focused" && !s.isFocused) return false;
           if (filter.tab === "other" && s.isFocused) return false;
         }

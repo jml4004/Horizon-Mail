@@ -1,27 +1,35 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  ArrowDown,
   Check,
   Flag,
   MailCheck,
   MailOpen,
   Paperclip,
   Pin,
+  RefreshCw,
   Trash2,
 } from "lucide-react";
 import type { Folder, MessageSummary } from "../types/mail";
 import { colorForString, formatShortDate, getInitials } from "../utils/format";
+
+export type InboxTab = "focused" | "other" | "all";
 
 interface MessageListProps {
   folder?: Folder;
   messages: MessageSummary[];
   selectedMessageId: string | null;
   selectedIds?: string[];
-  activeTab: "focused" | "other";
+  activeTab: InboxTab;
   activeFilter: "all" | "unread" | "flagged" | "attachments";
   searchQuery: string;
   isMobile?: boolean;
   mobileFilterOpen?: boolean;
-  onTabChange: (tab: "focused" | "other") => void;
+  isUnified?: boolean;
+  accountColors?: Record<string, string>;
+  isSyncing?: boolean;
+  onPullToRefresh?: () => Promise<void> | void;
+  onTabChange: (tab: InboxTab) => void;
   onFilterChange: (filter: "all" | "unread" | "flagged" | "attachments") => void;
   onSelectMessage: (msg: MessageSummary) => void;
   onToggleSelectId?: (id: string) => void;
@@ -33,6 +41,7 @@ interface MessageListProps {
 }
 
 const SWIPE_THRESHOLD = 72;
+const PULL_THRESHOLD = 58;
 const LONG_PRESS_MS = 420;
 const MOVE_CANCEL_PX = 10;
 
@@ -46,6 +55,10 @@ export const MessageList: React.FC<MessageListProps> = ({
   searchQuery,
   isMobile = false,
   mobileFilterOpen = false,
+  isUnified = false,
+  accountColors = {},
+  isSyncing = false,
+  onPullToRefresh,
   onTabChange,
   onFilterChange,
   onSelectMessage,
@@ -60,6 +73,10 @@ export const MessageList: React.FC<MessageListProps> = ({
   const isSelectionMode = selectedIds.length > 0;
   const [swipingId, setSwipingId] = useState<string | null>(null);
   const [swipeDx, setSwipeDx] = useState(0);
+  const [pullDistance, setPullDistance] = useState(0);
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const pullStartRef = useRef<{ x: number; y: number; active: boolean } | null>(null);
 
   const touchStartRef = useRef<{
     x: number;
@@ -81,6 +98,66 @@ export const MessageList: React.FC<MessageListProps> = ({
     return () => clearLongPress();
   }, []);
 
+  // Container-level Pull-to-Refresh gesture (slide finger top-down at top of list)
+  const handleListTouchStart = (e: React.TouchEvent) => {
+    if (!isMobile || isSelectionMode || isSyncing || !onPullToRefresh) return;
+    if (e.touches.length !== 1) return;
+    const scroller = scrollRef.current;
+    if (!scroller || scroller.scrollTop > 0) {
+      pullStartRef.current = null;
+      return;
+    }
+    const t = e.touches[0];
+    pullStartRef.current = { x: t.clientX, y: t.clientY, active: false };
+  };
+
+  const handleListTouchMove = (e: React.TouchEvent) => {
+    const start = pullStartRef.current;
+    if (!start || !isMobile || isSelectionMode || isSyncing || e.touches.length !== 1) return;
+    const scroller = scrollRef.current;
+    if (!scroller || scroller.scrollTop > 0) {
+      if (pullDistance > 0) setPullDistance(0);
+      pullStartRef.current = null;
+      return;
+    }
+    const t = e.touches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+
+    if (!start.active) {
+      if (dy > 12 && dy > Math.abs(dx) * 1.25) {
+        start.active = true;
+        clearLongPress();
+      } else if (Math.abs(dx) > 12 || dy < -6) {
+        pullStartRef.current = null;
+        return;
+      } else {
+        return;
+      }
+    }
+
+    if (start.active && dy > 0) {
+      const damped = Math.min(92, Math.round(dy * 0.52));
+      setPullDistance(damped);
+    }
+  };
+
+  const handleListTouchEnd = () => {
+    const start = pullStartRef.current;
+    pullStartRef.current = null;
+    if (start?.active && pullDistance >= PULL_THRESHOLD && onPullToRefresh && !isSyncing) {
+      if (typeof navigator !== "undefined" && "vibrate" in navigator) {
+        try {
+          navigator.vibrate(15);
+        } catch {
+          // Ignore
+        }
+      }
+      Promise.resolve(onPullToRefresh()).catch(() => {});
+    }
+    setPullDistance(0);
+  };
+
   const handleTouchStart = (e: React.TouchEvent, msgId: string) => {
     if (!isMobile || e.touches.length !== 1) return;
     clearLongPress();
@@ -92,6 +169,8 @@ export const MessageList: React.FC<MessageListProps> = ({
       longPressTimerRef.current = window.setTimeout(() => {
         longPressTimerRef.current = null;
         longPressTriggeredRef.current = true;
+        pullStartRef.current = null;
+        setPullDistance(0);
         if (typeof navigator !== "undefined" && "vibrate" in navigator) {
           try {
             navigator.vibrate(25);
@@ -115,8 +194,8 @@ export const MessageList: React.FC<MessageListProps> = ({
       clearLongPress();
     }
 
-    // Disable horizontal swipe while in bulk-selection mode
-    if (isSelectionMode || longPressTriggeredRef.current) return;
+    // Disable horizontal swipe while in bulk-selection mode or pulling to refresh
+    if (isSelectionMode || longPressTriggeredRef.current || pullStartRef.current?.active) return;
 
     if (!start.locked) {
       if (Math.abs(dx) > MOVE_CANCEL_PX && Math.abs(dx) > Math.abs(dy) * 1.2) {
@@ -155,6 +234,8 @@ export const MessageList: React.FC<MessageListProps> = ({
   const handleTouchCancel = () => {
     clearLongPress();
     touchStartRef.current = null;
+    pullStartRef.current = null;
+    setPullDistance(0);
     setSwipingId(null);
     setSwipeDx(0);
   };
@@ -170,6 +251,9 @@ export const MessageList: React.FC<MessageListProps> = ({
     }
     onSelectMessage(msg);
   };
+
+  const showPullBanner = isMobile && (pullDistance > 6 || isSyncing);
+  const pullReady = pullDistance >= PULL_THRESHOLD;
 
   return (
     <section
@@ -191,6 +275,12 @@ export const MessageList: React.FC<MessageListProps> = ({
                 onClick={() => onTabChange("other")}
               >
                 Other
+              </button>
+              <button
+                className={`focused-tab ${activeTab === "all" ? "active" : ""}`}
+                onClick={() => onTabChange("all")}
+              >
+                All
               </button>
             </div>
           ) : (
@@ -242,7 +332,38 @@ export const MessageList: React.FC<MessageListProps> = ({
         </div>
       )}
 
-      <div className="message-list-scroll">
+      {showPullBanner && (
+        <div
+          className={`pull-refresh-bar ${pullReady || isSyncing ? "ready" : ""}`}
+          style={{ height: isSyncing ? 42 : Math.max(30, pullDistance) }}
+        >
+          {isSyncing ? (
+            <>
+              <RefreshCw size={15} className="spin" />
+              <span>Syncing mail...</span>
+            </>
+          ) : pullReady ? (
+            <>
+              <RefreshCw size={15} />
+              <span>Release to refresh</span>
+            </>
+          ) : (
+            <>
+              <ArrowDown size={15} />
+              <span>Pull down to refresh</span>
+            </>
+          )}
+        </div>
+      )}
+
+      <div
+        ref={scrollRef}
+        className="message-list-scroll"
+        onTouchStart={handleListTouchStart}
+        onTouchMove={handleListTouchMove}
+        onTouchEnd={handleListTouchEnd}
+        onTouchCancel={handleListTouchEnd}
+      >
         {messages.length === 0 ? (
           <div className="reading-empty" style={{ paddingTop: 64 }}>
             <div style={{ fontWeight: 600, color: "var(--fg-secondary)" }}>
@@ -261,6 +382,7 @@ export const MessageList: React.FC<MessageListProps> = ({
             const isSwiping = swipingId === msg.id;
             const dx = isSwiping ? swipeDx : 0;
             const swipeDir = dx > 12 ? "right" : dx < -12 ? "left" : null;
+            const accColor = accountColors[msg.accountId];
 
             return (
               <div key={msg.id} className="message-row-swipe-shell">
@@ -340,7 +462,15 @@ export const MessageList: React.FC<MessageListProps> = ({
 
                   <div className="message-row-body">
                     <div className="message-row-top">
-                      <span className="message-sender">{msg.fromName || msg.fromEmail}</span>
+                      <span className="message-sender">
+                        {isUnified && accColor && (
+                          <span
+                            className="unified-account-dot"
+                            style={{ background: accColor }}
+                          />
+                        )}
+                        {msg.fromName || msg.fromEmail}
+                      </span>
                       <span className="message-time">{formatShortDate(msg.dateIso)}</span>
                     </div>
 

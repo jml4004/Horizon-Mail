@@ -1554,6 +1554,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "imap",
+ "jni",
  "lettre",
  "mail-parser",
  "rand 0.8.8",

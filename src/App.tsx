@@ -7,9 +7,9 @@ import { CalendarView } from "./components/CalendarView";
 import { CommandRibbon } from "./components/CommandRibbon";
 import { ComposeInitialState, ComposeModal } from "./components/ComposeModal";
 import { ContactsView } from "./components/ContactsView";
-import { FolderSidebar } from "./components/FolderSidebar";
+import { FolderSidebar, UNIFIED_INBOX_ID } from "./components/FolderSidebar";
 import { HeaderBar } from "./components/HeaderBar";
-import { MessageList } from "./components/MessageList";
+import { InboxTab, MessageList } from "./components/MessageList";
 import { MobileBottomNav } from "./components/MobileBottomNav";
 import { MobileNavDrawer } from "./components/MobileNavDrawer";
 import { MobileTopBar } from "./components/MobileTopBar";
@@ -61,7 +61,7 @@ export const App: React.FC = () => {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [folders, setFolders] = useState<Folder[]>([]);
   const [selectedFolderId, setSelectedFolderId] = useState<string>("");
-  const [activeTab, setActiveTab] = useState<"focused" | "other">("focused");
+  const [activeTab, setActiveTab] = useState<InboxTab>("focused");
   const [activeFilter, setActiveFilter] = useState<
     "all" | "unread" | "flagged" | "attachments"
   >("all");
@@ -125,11 +125,18 @@ export const App: React.FC = () => {
     setCalendarEvents(loadedEvents);
     setContacts(loadedContacts);
 
+    if (preserveFolderId === UNIFIED_INBOX_ID) {
+      setSelectedFolderId(UNIFIED_INBOX_ID);
+      return;
+    }
+
     const targetFolder =
       (preserveFolderId && loadedFolders.find((f) => f.id === preserveFolderId)) ||
-      loadedFolders.find((f) => f.role === "inbox") ||
+      (loadedAccounts.length > 1 ? null : loadedFolders.find((f) => f.role === "inbox")) ||
       loadedFolders[0];
-    if (targetFolder) {
+    if (loadedAccounts.length > 1 && !preserveFolderId) {
+      setSelectedFolderId(UNIFIED_INBOX_ID);
+    } else if (targetFolder) {
       setSelectedFolderId(targetFolder.id);
     }
   }, []);
@@ -140,10 +147,42 @@ export const App: React.FC = () => {
     });
   }, [refreshBootstrap, showToast]);
 
-  const currentFolder = useMemo(
-    () => folders.find((f) => f.id === selectedFolderId),
-    [folders, selectedFolderId]
+  const isUnifiedInbox = selectedFolderId === UNIFIED_INBOX_ID;
+
+  const inboxUnreadCount = useMemo(
+    () =>
+      folders
+        .filter((f) => f.role === "inbox")
+        .reduce((acc, f) => acc + f.unreadCount, 0),
+    [folders]
   );
+
+  const currentFolder = useMemo<Folder | undefined>(() => {
+    if (isUnifiedInbox) {
+      const inboxTotal = folders
+        .filter((f) => f.role === "inbox")
+        .reduce((acc, f) => acc + f.totalCount, 0);
+      return {
+        id: UNIFIED_INBOX_ID,
+        accountId: "unified",
+        name: "All Inboxes",
+        remoteName: "INBOX",
+        role: "inbox",
+        unreadCount: inboxUnreadCount,
+        totalCount: inboxTotal,
+        sortOrder: 0,
+      };
+    }
+    return folders.find((f) => f.id === selectedFolderId);
+  }, [folders, selectedFolderId, isUnifiedInbox, inboxUnreadCount]);
+
+  const accountColors = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const a of accounts) {
+      map[a.id] = a.color || "#0F6CBD";
+    }
+    return map;
+  }, [accounts]);
 
   const currentAccount = useMemo(
     () =>
@@ -227,14 +266,6 @@ export const App: React.FC = () => {
       }
     },
     [isMobile, refreshFoldersOnly]
-  );
-
-  const inboxUnreadCount = useMemo(
-    () =>
-      folders
-        .filter((f) => f.role === "inbox")
-        .reduce((acc, f) => acc + f.unreadCount, 0),
-    [folders]
   );
 
   const selectedSummary = useMemo(
@@ -642,6 +673,20 @@ export const App: React.FC = () => {
     }
   }, [settings.notificationsEnabled]);
 
+  // Refresh local DB state when app returns to foreground (picks up Android background sync & notification actions)
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        Promise.all([
+          refreshMessagesRef.current(),
+          refreshFoldersRef.current(),
+        ]).catch(() => {});
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, []);
+
   const handleDownloadAttachment = useCallback(
     async (att: AttachmentMeta) => {
       try {
@@ -910,6 +955,10 @@ export const App: React.FC = () => {
                       setSelectedFolderId(folder.id);
                       setSearchQuery("");
                     }}
+                    onSelectUnifiedInbox={() => {
+                      setSelectedFolderId(UNIFIED_INBOX_ID);
+                      setSearchQuery("");
+                    }}
                     onOpenAddAccount={() => setAddAccountOpen(true)}
                   />
                 )}
@@ -926,6 +975,10 @@ export const App: React.FC = () => {
                       searchQuery={searchQuery}
                       isMobile={isMobile}
                       mobileFilterOpen={mobileFilterOpen}
+                      isUnified={isUnifiedInbox}
+                      accountColors={accountColors}
+                      isSyncing={isSyncing}
+                      onPullToRefresh={handleSyncAll}
                       onTabChange={setActiveTab}
                       onFilterChange={setActiveFilter}
                       onSelectMessage={handleSelectMessage}
@@ -1062,6 +1115,12 @@ export const App: React.FC = () => {
           selectedFolderId={selectedFolderId}
           theme={settings.theme}
           onClose={() => setMobileDrawerOpen(false)}
+          onSelectUnifiedInbox={() => {
+            setSelectedFolderId(UNIFIED_INBOX_ID);
+            setSearchQuery("");
+            setActiveModule("mail");
+            setMobileReadingOpen(false);
+          }}
           onSelectAccount={(acc) => {
             const accInbox =
               folders.find((f) => f.accountId === acc.id && f.role === "inbox") ||

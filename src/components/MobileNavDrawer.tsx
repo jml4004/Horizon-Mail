@@ -4,6 +4,7 @@ import {
   FileEdit,
   Folder as FolderIcon,
   Inbox,
+  Layers,
   Moon,
   Plus,
   Send,
@@ -16,6 +17,7 @@ import {
 } from "lucide-react";
 import type { Account, Folder } from "../types/mail";
 import { getInitials } from "../utils/format";
+import { UNIFIED_INBOX_ID } from "./FolderSidebar";
 
 interface MobileNavDrawerProps {
   open: boolean;
@@ -25,6 +27,7 @@ interface MobileNavDrawerProps {
   selectedFolderId: string;
   theme: string;
   onClose: () => void;
+  onSelectUnifiedInbox: () => void;
   onSelectAccount: (account: Account) => void;
   onSelectFolder: (folder: Folder) => void;
   onOpenAddAccount: () => void;
@@ -59,6 +62,7 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
   selectedFolderId,
   theme,
   onClose,
+  onSelectUnifiedInbox,
   onSelectAccount,
   onSelectFolder,
   onOpenAddAccount,
@@ -67,6 +71,7 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
 }) => {
   if (!open) return null;
 
+  const isUnified = selectedFolderId === UNIFIED_INBOX_ID;
   const currentAcc = activeAccount || accounts[0];
   const accountFolders = currentAcc
     ? folders.filter((f) => f.accountId === currentAcc.id)
@@ -74,6 +79,9 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
   const favoriteFolders = accountFolders.filter((f) =>
     ["inbox", "sent", "drafts"].includes(f.role)
   );
+  const totalInboxUnread = folders
+    .filter((f) => f.role === "inbox")
+    .reduce((sum, f) => sum + f.unreadCount, 0);
 
   return (
     <div className="mobile-drawer-backdrop" onClick={onClose}>
@@ -85,8 +93,19 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
         {/* Left Outlook Mobile Account Rail */}
         <div className="mobile-drawer-rail">
           <div className="mobile-drawer-rail-accounts">
+            <button
+              className={`mobile-rail-avatar mobile-rail-unified ${isUnified ? "active" : ""}`}
+              onClick={() => {
+                onSelectUnifiedInbox();
+                onClose();
+              }}
+              title="All Accounts (Unified Inbox)"
+              aria-label="All Accounts Unified Inbox"
+            >
+              <Layers size={19} />
+            </button>
             {accounts.map((acc) => {
-              const isCurrent = acc.id === currentAcc?.id;
+              const isCurrent = !isUnified && acc.id === currentAcc?.id;
               return (
                 <button
                   key={acc.id}
@@ -140,10 +159,12 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
           <div className="mobile-drawer-header">
             <div style={{ minWidth: 0 }}>
               <div className="mobile-drawer-account-name">
-                {currentAcc?.displayName || "Horizon Mail"}
+                {isUnified ? "All Accounts" : currentAcc?.displayName || "Horizon Mail"}
               </div>
               <div className="mobile-drawer-account-email">
-                {currentAcc?.email || ""}
+                {isUnified
+                  ? `${accounts.length} connected ${accounts.length === 1 ? "account" : "accounts"}`
+                  : currentAcc?.email || ""}
               </div>
             </div>
             <button
@@ -156,32 +177,44 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
           </div>
 
           <div className="mobile-drawer-scroll">
-            {favoriteFolders.length > 0 && (
-              <div className="mobile-drawer-section">
-                <div className="mobile-drawer-section-label">
-                  <Star size={12} />
-                  <span>Favorites</span>
-                </div>
-                {favoriteFolders.map((folder) => (
-                  <button
-                    key={`mfav-${folder.id}`}
-                    className={`mobile-folder-item ${
-                      selectedFolderId === folder.id ? "active" : ""
-                    }`}
-                    onClick={() => {
-                      onSelectFolder(folder);
-                      onClose();
-                    }}
-                  >
-                    {renderFolderIcon(folder.role)}
-                    <span className="folder-name">{folder.name}</span>
-                    {folder.unreadCount > 0 && (
-                      <span className="folder-badge">{folder.unreadCount}</span>
-                    )}
-                  </button>
-                ))}
+            <div className="mobile-drawer-section">
+              <div className="mobile-drawer-section-label">
+                <Star size={12} />
+                <span>Favorites</span>
               </div>
-            )}
+              <button
+                key="mfav-unified-inbox"
+                className={`mobile-folder-item ${isUnified ? "active" : ""}`}
+                onClick={() => {
+                  onSelectUnifiedInbox();
+                  onClose();
+                }}
+              >
+                <Layers size={18} />
+                <span className="folder-name">All Inboxes</span>
+                {totalInboxUnread > 0 && (
+                  <span className="folder-badge">{totalInboxUnread}</span>
+                )}
+              </button>
+              {favoriteFolders.map((folder) => (
+                <button
+                  key={`mfav-${folder.id}`}
+                  className={`mobile-folder-item ${
+                    selectedFolderId === folder.id ? "active" : ""
+                  }`}
+                  onClick={() => {
+                    onSelectFolder(folder);
+                    onClose();
+                  }}
+                >
+                  {renderFolderIcon(folder.role)}
+                  <span className="folder-name">{folder.name}</span>
+                  {folder.unreadCount > 0 && (
+                    <span className="folder-badge">{folder.unreadCount}</span>
+                  )}
+                </button>
+              ))}
+            </div>
 
             <div className="mobile-drawer-section">
               <div className="mobile-drawer-section-label">

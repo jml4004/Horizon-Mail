@@ -39,7 +39,7 @@ impl Database {
             std::fs::create_dir_all(parent).map_err(|e| format!("Failed creating data dir: {e}"))?;
         }
         let conn = Connection::open(path).map_err(|e| format!("Failed opening SQLite db: {e}"))?;
-        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")
+        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")
             .map_err(|e| format!("Failed setting PRAGMAs: {e}"))?;
         let db = Self {
             conn: Mutex::new(conn),
@@ -759,8 +759,14 @@ impl Database {
         let trimmed_query = filter.query.as_deref().unwrap_or("").trim().to_string();
 
         if trimmed_query.is_empty() {
-            clauses.push("m.folder_id = ?".to_string());
-            values.push(rusqlite::types::Value::Text(filter.folder_id.clone()));
+            if filter.folder_id == "unified-inbox" {
+                clauses.push(
+                    "m.folder_id IN (SELECT id FROM folders WHERE role = 'inbox')".to_string(),
+                );
+            } else {
+                clauses.push("m.folder_id = ?".to_string());
+                values.push(rusqlite::types::Value::Text(filter.folder_id.clone()));
+            }
 
             if let Some(tab) = filter.tab.as_deref() {
                 if tab == "focused" {
@@ -1421,5 +1427,92 @@ mod tests {
         assert!(db.list_contacts().unwrap().iter().any(|x| x.id == c.id));
         db.delete_contact(&c.id).unwrap();
         assert!(!db.list_contacts().unwrap().iter().any(|x| x.id == c.id));
+    }
+
+    #[test]
+    fn unified_inbox_combines_accounts_and_supports_all_tab() {
+        let db = in_memory_db();
+        seed::seed_demo_data_if_empty(&db).unwrap();
+
+        // Add a second account with an inbox message
+        let acc2_id = "second-test-account".to_string();
+        db.insert_account(&AccountSecrets {
+            account: Account {
+                id: acc2_id.clone(),
+                provider: "google".to_string(),
+                display_name: "Second Gmail".to_string(),
+                email: "second@gmail.com".to_string(),
+                imap_host: "imap.gmail.com".to_string(),
+                imap_port: 993,
+                imap_security: "tls".to_string(),
+                smtp_host: "smtp.gmail.com".to_string(),
+                smtp_port: 587,
+                smtp_security: "starttls".to_string(),
+                auth_type: "oauth2".to_string(),
+                color: "#D13438".to_string(),
+                is_default: false,
+                last_synced_at: None,
+            },
+            password: None,
+            access_token: None,
+            refresh_token: None,
+            token_expires_at: None,
+        })
+        .unwrap();
+        let acc2_folders = db.ensure_default_folders(&acc2_id).unwrap();
+        let acc2_inbox = acc2_folders.iter().find(|f| f.role == "inbox").unwrap();
+        db.insert_message(
+            &acc2_id,
+            &acc2_inbox.id,
+            Some(1),
+            Some("<acc2-1@gmail.com>"),
+            "t-acc2",
+            "Second Sender",
+            "friend@example.com",
+            &[],
+            &[],
+            &[],
+            "Hello from Account 2",
+            "Testing unified inbox",
+            "<p>Hi</p>",
+            "Hi",
+            &Utc::now().to_rfc3339(),
+            false,
+            false,
+            false,
+            true,
+            &[],
+            &[],
+        )
+        .unwrap();
+
+        let all_unified = db
+            .list_messages(&MessageFilter {
+                folder_id: "unified-inbox".to_string(),
+                tab: Some("all".to_string()),
+                filter: None,
+                query: None,
+            })
+            .unwrap();
+        let focused_unified = db
+            .list_messages(&MessageFilter {
+                folder_id: "unified-inbox".to_string(),
+                tab: Some("focused".to_string()),
+                filter: None,
+                query: None,
+            })
+            .unwrap();
+        let other_unified = db
+            .list_messages(&MessageFilter {
+                folder_id: "unified-inbox".to_string(),
+                tab: Some("other".to_string()),
+                filter: None,
+                query: None,
+            })
+            .unwrap();
+
+        assert!(all_unified.iter().any(|m| m.account_id == "demo-outlook-account"));
+        assert!(all_unified.iter().any(|m| m.account_id == acc2_id));
+        assert_eq!(all_unified.len(), focused_unified.len() + other_unified.len());
     }
 }

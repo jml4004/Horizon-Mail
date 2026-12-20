@@ -6,6 +6,7 @@ import {
   FileEdit,
   Folder as FolderIcon,
   Inbox,
+  Layers,
   Plus,
   Send,
   ShieldAlert,
@@ -14,11 +15,14 @@ import {
 } from "lucide-react";
 import type { Account, Folder } from "../types/mail";
 
+export const UNIFIED_INBOX_ID = "unified-inbox";
+
 interface FolderSidebarProps {
   accounts: Account[];
   folders: Folder[];
   selectedFolderId: string;
   onSelectFolder: (folder: Folder) => void;
+  onSelectUnifiedInbox: () => void;
   onOpenAddAccount: () => void;
 }
 
@@ -46,6 +50,7 @@ export const FolderSidebar: React.FC<FolderSidebarProps> = ({
   folders,
   selectedFolderId,
   onSelectFolder,
+  onSelectUnifiedInbox,
   onOpenAddAccount,
 }) => {
   const [favoritesOpen, setFavoritesOpen] = useState(true);
@@ -55,7 +60,11 @@ export const FolderSidebar: React.FC<FolderSidebarProps> = ({
     setCollapsedAccounts((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  // Favorites shows primary Inbox, Sent, Drafts of default/first account
+  const totalInboxUnread = folders
+    .filter((f) => f.role === "inbox")
+    .reduce((sum, f) => sum + f.unreadCount, 0);
+
+  // Favorites shows All Inboxes (Unified) + primary Inbox, Sent, Drafts of default/first account
   const primaryAccount = accounts[0];
   const favoriteFolders = primaryAccount
     ? folders.filter(
@@ -78,20 +87,36 @@ export const FolderSidebar: React.FC<FolderSidebarProps> = ({
               <Star size={12} />
               <span>Favorites</span>
             </div>
-            {favoritesOpen &&
-              favoriteFolders.map((folder) => (
+            {favoritesOpen && (
+              <>
                 <button
-                  key={`fav-${folder.id}`}
-                  className={`folder-item ${selectedFolderId === folder.id ? "active" : ""}`}
-                  onClick={() => onSelectFolder(folder)}
+                  key="fav-unified-inbox"
+                  className={`folder-item ${
+                    selectedFolderId === UNIFIED_INBOX_ID ? "active" : ""
+                  }`}
+                  onClick={onSelectUnifiedInbox}
                 >
-                  {renderFolderIcon(folder.role)}
-                  <span className="folder-name">{folder.name}</span>
-                  {folder.unreadCount > 0 && (
-                    <span className="folder-badge">{folder.unreadCount}</span>
+                  <Layers size={15} />
+                  <span className="folder-name">All Inboxes</span>
+                  {totalInboxUnread > 0 && (
+                    <span className="folder-badge">{totalInboxUnread}</span>
                   )}
                 </button>
-              ))}
+                {favoriteFolders.map((folder) => (
+                  <button
+                    key={`fav-${folder.id}`}
+                    className={`folder-item ${selectedFolderId === folder.id ? "active" : ""}`}
+                    onClick={() => onSelectFolder(folder)}
+                  >
+                    {renderFolderIcon(folder.role)}
+                    <span className="folder-name">{folder.name}</span>
+                    {folder.unreadCount > 0 && (
+                      <span className="folder-badge">{folder.unreadCount}</span>
+                    )}
+                  </button>
+                ))}
+              </>
+            )}
           </div>
         )}
 

@@ -1714,6 +1714,40 @@
   box-shadow: 0 0 0 2.5px var(--bg-surface), 0 0 0 4.5px var(--brand);
 }
 
+.mobile-rail-unified {
+  background: var(--brand);
+  color: #ffffff;
+}
+
+.pull-refresh-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg-secondary);
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  overflow: hidden;
+  transition: height 0.14s ease, color 0.14s ease;
+  flex-shrink: 0;
+}
+
+.pull-refresh-bar.ready {
+  color: var(--brand);
+}
+
+.unified-account-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 6px;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
 .mobile-rail-action {
   width: 38px;
   height: 38px;
