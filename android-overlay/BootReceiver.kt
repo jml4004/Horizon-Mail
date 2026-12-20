@@ -10,7 +10,11 @@ class BootReceiver : BroadcastReceiver() {
       intent.action == Intent.ACTION_BOOT_COMPLETED ||
       intent.action == Intent.ACTION_MY_PACKAGE_REPLACED
     ) {
-      MailSyncWorker.schedule(context.applicationContext)
+      try {
+        MailSyncWorker.schedule(context.applicationContext)
+      } catch (_: Throwable) {
+        // Ignore boot scheduling errors
+      }
     }
   }
 }

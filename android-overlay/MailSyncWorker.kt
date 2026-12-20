@@ -30,6 +30,7 @@ class MailSyncWorker(
 
   override fun doWork(): Result {
     return try {
+      ensureNativeLoaded()
       val dataDir = applicationContext.dataDir.absolutePath
       val rawJson = nativeSyncNewMail(dataDir)
       if (rawJson.isNotBlank() && rawJson != "[]") {
@@ -135,8 +136,18 @@ class MailSyncWorker(
     private const val GROUP_KEY = "horizon-inbox"
     private const val WORK_NAME = "horizon_mail_bg_sync"
 
-    init {
-      System.loadLibrary("horizon_mail_lib")
+    @Volatile
+    private var nativeLoaded = false
+
+    fun ensureNativeLoaded() {
+      if (!nativeLoaded) {
+        synchronized(this) {
+          if (!nativeLoaded) {
+            System.loadLibrary("horizon_mail_lib")
+            nativeLoaded = true
+          }
+        }
+      }
     }
 
     fun ensureChannel(context: Context) {

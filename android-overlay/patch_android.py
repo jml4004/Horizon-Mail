@@ -28,7 +28,13 @@ for perm in [
             1,
         )
 
-if "usesCleartextTraffic" not in txt:
+if 'android:usesCleartextTraffic="${usesCleartextTraffic}"' in txt:
+    txt = txt.replace(
+        'android:usesCleartextTraffic="${usesCleartextTraffic}"',
+        'android:usesCleartextTraffic="true"',
+        1,
+    )
+elif "usesCleartextTraffic" not in txt:
     txt = txt.replace(
         "<application",
         '<application\n        android:usesCleartextTraffic="true"',
@@ -62,4 +68,18 @@ if "work-runtime-ktx" not in gtxt:
     gtxt = gtxt.replace("dependencies {", "dependencies {\n" + wm_dep, 1)
     gradle.write_text(gtxt)
 
-print("Android project patched cleanly.")
+# 4. Add ProGuard/R8 keep rules so release optimization never strips WorkManager / JNI classes
+proguard = ANDROID_APP_DIR / "horizon-mail-proguard.pro"
+proguard.write_text(
+    """-keep class com.horizonmail.desktop.MainActivity { *; }
+-keep class com.horizonmail.desktop.MailSyncWorker { *; }
+-keep class com.horizonmail.desktop.NotificationActionReceiver { *; }
+-keep class com.horizonmail.desktop.BootReceiver { *; }
+-keep class androidx.work.** { *; }
+-keepclasseswithmembernames class * {
+    native <methods>;
+}
+"""
+)
+
+print("Android project patched cleanly (Manifest + WorkManager + ProGuard rules).")

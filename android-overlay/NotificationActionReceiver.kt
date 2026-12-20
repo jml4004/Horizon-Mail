@@ -30,6 +30,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
     val dataDir = context.dataDir.absolutePath
     Thread {
       try {
+        MailSyncWorker.ensureNativeLoaded()
         nativeHandleMailAction(dataDir, mappedAction, messageId)
       } catch (_: Throwable) {
         // Ignore transient offline errors; local state syncs on next check
@@ -44,9 +45,5 @@ class NotificationActionReceiver : BroadcastReceiver() {
     const val ACTION_DELETE = "com.horizonmail.desktop.ACTION_DELETE"
     const val EXTRA_MESSAGE_ID = "message_id"
     const val EXTRA_NOTIFICATION_ID = "notification_id"
-
-    init {
-      System.loadLibrary("horizon_mail_lib")
-    }
   }
 }
