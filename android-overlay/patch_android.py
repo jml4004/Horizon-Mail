@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+import pathlib
+import shutil
+
+OVERLAY_DIR = pathlib.Path("android-overlay")
+ANDROID_APP_DIR = pathlib.Path("src-tauri/gen/android/app")
+KOTLIN_PKG_DIR = ANDROID_APP_DIR / "src/main/java/com/horizonmail/desktop"
+
+# 1. Copy Kotlin overlay files (MainActivity, MailSyncWorker, NotificationActionReceiver, BootReceiver)
+KOTLIN_PKG_DIR.mkdir(parents=True, exist_ok=True)
+for kt_file in OVERLAY_DIR.glob("*.kt"):
+    shutil.copy2(kt_file, KOTLIN_PKG_DIR / kt_file.name)
+
+# 2. Patch AndroidManifest.xml with permissions, cleartext loopback, and background receivers
+manifest = ANDROID_APP_DIR / "src/main/AndroidManifest.xml"
+txt = manifest.read_text()
+
+for perm in [
+    "android.permission.INTERNET",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+]:
+    if perm not in txt:
+        txt = txt.replace(
+            "<application",
+            f'<uses-permission android:name="{perm}" />\n    <application',
+            1,
+        )
+
+if "usesCleartextTraffic" not in txt:
+    txt = txt.replace(
+        "<application",
+        '<application\n        android:usesCleartextTraffic="true"',
+        1,
+    )
+
+receivers = """
+        <receiver
+            android:name=".NotificationActionReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+    </application>"""
+
+if "NotificationActionReceiver" not in txt:
+    txt = txt.replace("</application>", receivers, 1)
+
+manifest.write_text(txt)
+
+# 3. Add AndroidX WorkManager dependency to app/build.gradle.kts
+gradle = ANDROID_APP_DIR / "build.gradle.kts"
+gtxt = gradle.read_text()
+wm_dep = '    implementation("androidx.work:work-runtime-ktx:2.9.1")'
+if "work-runtime-ktx" not in gtxt:
+    gtxt = gtxt.replace("dependencies {", "dependencies {\n" + wm_dep, 1)
+    gradle.write_text(gtxt)
+
+print("Android project patched cleanly.")

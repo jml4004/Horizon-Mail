@@ -153,48 +153,7 @@ jobs:
       - name: Initialize Tauri Android project
         run: |
           npx tauri android init --ci --skip-targets-install
-          cp android-overlay/*.kt src-tauri/gen/android/app/src/main/java/com/horizonmail/desktop/
-          python3 -c '
-          import pathlib
-
-          # 1. Patch AndroidManifest.xml with permissions, cleartext loopback, and background receivers
-          manifest = pathlib.Path("src-tauri/gen/android/app/src/main/AndroidManifest.xml")
-          txt = manifest.read_text()
-          for perm in [
-              "android.permission.INTERNET",
-              "android.permission.ACCESS_NETWORK_STATE",
-              "android.permission.POST_NOTIFICATIONS",
-              "android.permission.RECEIVE_BOOT_COMPLETED",
-          ]:
-              if perm not in txt:
-                  txt = txt.replace("<application", f"<uses-permission android:name=\"{perm}\" />\n    <application", 1)
-          if "usesCleartextTraffic" not in txt:
-              txt = txt.replace("<application", "<application\n        android:usesCleartextTraffic=\"true\"", 1)
-          receivers = """
-        <receiver
-            android:name=".NotificationActionReceiver"
-            android:exported="false" />
-        <receiver
-            android:name=".BootReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-            </intent-filter>
-        </receiver>
-    </application>"""
-          if "NotificationActionReceiver" not in txt:
-              txt = txt.replace("</application>", receivers, 1)
-          manifest.write_text(txt)
-
-          # 2. Add AndroidX WorkManager dependency to app/build.gradle.kts
-          gradle = pathlib.Path("src-tauri/gen/android/app/build.gradle.kts")
-          gtxt = gradle.read_text()
-          wm_dep = "    implementation(\"androidx.work:work-runtime-ktx:2.9.1\")"
-          if "work-runtime-ktx" not in gtxt:
-              gtxt = gtxt.replace("dependencies {", "dependencies {\n" + wm_dep, 1)
-              gradle.write_text(gtxt)
-          '
+          python3 android-overlay/patch_android.py
 
       - name: Build Android APK (ARM64)
         env:
