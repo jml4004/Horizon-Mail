@@ -76,16 +76,41 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const initializedRef = useRef(false);
 
+  const resolveSignature = (accId: string) => {
+    const acc = accounts.find((a) => a.id === accId);
+    const custom = acc?.signatureHtml?.trim();
+    return custom || signatureHtml || "";
+  };
+
   useEffect(() => {
     if (editorRef.current && !initializedRef.current) {
       initializedRef.current = true;
       if (initial.bodyHtml) {
         editorRef.current.innerHTML = initial.bodyHtml;
       } else {
-        editorRef.current.innerHTML = `<p><br/></p>${signatureHtml || ""}`;
+        const sig = resolveSignature(accountId);
+        editorRef.current.innerHTML = sig
+          ? `<p><br/></p><div data-horizon-sig="1">${sig}</div>`
+          : `<p><br/></p>`;
       }
     }
-  }, [initial.bodyHtml, signatureHtml]);
+  }, [initial.bodyHtml, signatureHtml, accountId, accounts]);
+
+  const handleAccountChange = (nextAccountId: string) => {
+    setAccountId(nextAccountId);
+    if (editorRef.current) {
+      const nextSig = resolveSignature(nextAccountId);
+      const existingSig = editorRef.current.querySelector('[data-horizon-sig="1"]');
+      if (existingSig) {
+        existingSig.innerHTML = nextSig;
+      } else if (nextSig) {
+        const div = document.createElement("div");
+        div.setAttribute("data-horizon-sig", "1");
+        div.innerHTML = nextSig;
+        editorRef.current.appendChild(div);
+      }
+    }
+  };
 
   const execFmt = (cmd: string, value?: string) => {
     editorRef.current?.focus();
@@ -185,7 +210,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
           <select
             className="compose-field-input"
             value={accountId}
-            onChange={(e) => setAccountId(e.target.value)}
+            onChange={(e) => handleAccountChange(e.target.value)}
           >
             {accounts.map((a) => (
               <option key={a.id} value={a.id}>

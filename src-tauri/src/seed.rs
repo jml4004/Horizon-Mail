@@ -30,6 +30,7 @@ pub fn seed_demo_data_if_empty(db: &Database) -> Result<(), String> {
         color: "#0F6CBD".to_string(),
         is_default: true,
         last_synced_at: Some(now.to_rfc3339()),
+        signature_html: String::new(),
     };
 
     db.insert_account(&AccountSecrets {

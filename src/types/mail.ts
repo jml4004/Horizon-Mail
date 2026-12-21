@@ -13,6 +13,7 @@ export interface Account {
   color: string;
   isDefault: boolean;
   lastSyncedAt?: string | null;
+  signatureHtml?: string;
 }
 
 export interface Folder {
@@ -64,6 +65,17 @@ export interface MessageSummary {
   isFocused: boolean;
   hasAttachments: boolean;
   categories: string[];
+  snoozedUntil?: string | null;
+  threadCount?: number;
+}
+
+export interface CalendarInviteInfo {
+  summary: string;
+  startIso: string;
+  endIso: string;
+  location: string;
+  description: string;
+  organizer: string;
 }
 
 export interface MessageDetail {
@@ -73,6 +85,8 @@ export interface MessageDetail {
   bodyHtml: string;
   bodyText: string;
   attachments: AttachmentMeta[];
+  unsubscribeUrl?: string | null;
+  calendarInvite?: CalendarInviteInfo | null;
 }
 
 export interface ComposeEmailInput {
@@ -167,6 +181,8 @@ export interface SaveContactInput {
   isFavorite: boolean;
 }
 
+export type SwipeAction = "delete" | "archive" | "toggle_read" | "flag" | "none";
+
 export interface AppSettings {
   theme: "light" | "dark" | string;
   readingPane: "right" | "bottom" | string;
@@ -174,11 +190,23 @@ export interface AppSettings {
   signatureHtml: string;
   autoSyncMinutes: number;
   notificationsEnabled: boolean;
+  conversationView: boolean;
+  swipeLeftAction: SwipeAction | string;
+  swipeRightAction: SwipeAction | string;
+  biometricLockEnabled: boolean;
   microsoftClientId: string;
   microsoftTenantId: string;
   googleClientId: string;
   googleClientSecret: string;
   oauthRedirectUri: string;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  releaseNotes: string;
 }
 
 export interface MessageFilter {

@@ -17,6 +17,8 @@ pub struct Account {
     pub color: String,
     pub is_default: bool,
     pub last_synced_at: Option<String>,
+    #[serde(default)]
+    pub signature_html: String,
 }
 
 #[derive(Debug, Clone)]
@@ -87,6 +89,21 @@ pub struct MessageSummary {
     pub is_focused: bool,
     pub has_attachments: bool,
     pub categories: Vec<String>,
+    #[serde(default)]
+    pub snoozed_until: Option<String>,
+    #[serde(default)]
+    pub thread_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarInviteInfo {
+    pub summary: String,
+    pub start_iso: String,
+    pub end_iso: String,
+    pub location: String,
+    pub description: String,
+    pub organizer: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +115,10 @@ pub struct MessageDetail {
     pub body_html: String,
     pub body_text: String,
     pub attachments: Vec<AttachmentMeta>,
+    #[serde(default)]
+    pub unsubscribe_url: Option<String>,
+    #[serde(default)]
+    pub calendar_invite: Option<CalendarInviteInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -217,6 +238,18 @@ fn default_notifications_enabled() -> bool {
     true
 }
 
+fn default_conversation_view() -> bool {
+    true
+}
+
+fn default_swipe_left() -> String {
+    "delete".to_string()
+}
+
+fn default_swipe_right() -> String {
+    "toggle_read".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -228,11 +261,29 @@ pub struct AppSettings {
     pub auto_sync_minutes: u32,
     #[serde(default = "default_notifications_enabled")]
     pub notifications_enabled: bool,
+    #[serde(default = "default_conversation_view")]
+    pub conversation_view: bool,
+    #[serde(default = "default_swipe_left")]
+    pub swipe_left_action: String,  // "delete" | "archive" | "toggle_read" | "flag" | "none"
+    #[serde(default = "default_swipe_right")]
+    pub swipe_right_action: String, // "toggle_read" | "archive" | "delete" | "flag" | "none"
+    #[serde(default)]
+    pub biometric_lock_enabled: bool,
     pub microsoft_client_id: String,
     pub microsoft_tenant_id: String,
     pub google_client_id: String,
     pub google_client_secret: String,
     pub oauth_redirect_uri: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub release_url: String,
+    pub release_notes: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

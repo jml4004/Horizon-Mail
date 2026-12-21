@@ -4,12 +4,20 @@ import {
   Archive,
   ArrowLeft,
   ArrowLeftRight,
+  BellOff,
+  Calendar as CalendarIcon,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Clock,
   Download,
   FileEdit,
   Flag,
   Forward,
+  HelpCircle,
   Mail,
   MailOpen,
+  MapPin,
   Moon,
   Paperclip,
   Pin,
@@ -18,17 +26,20 @@ import {
   Shield,
   Sun,
   Trash2,
+  X,
 } from "lucide-react";
 import type { AttachmentMeta, MessageDetail } from "../types/mail";
 import {
   colorForString,
   formatBytes,
   formatFullDate,
+  formatShortDate,
   getInitials,
 } from "../utils/format";
 
 interface ReadingPaneProps {
   message: MessageDetail | null;
+  threadMessages?: MessageDetail[];
   theme: string;
   isDraft: boolean;
   isInbox: boolean;
@@ -45,6 +56,11 @@ interface ReadingPaneProps {
   onDelete: (detail: MessageDetail) => void;
   onToggleFlag: (detail: MessageDetail) => void;
   onTogglePin: (detail: MessageDetail) => void;
+  onSnooze?: (detail: MessageDetail, untilIso: string | null) => void;
+  onRespondInvite?: (
+    detail: MessageDetail,
+    status: "accepted" | "tentative" | "declined"
+  ) => void;
   onDownloadAttachment: (att: AttachmentMeta) => void;
   onOpenLink: (url: string) => void;
   onComposeTo?: (email: string, subject?: string) => void;
@@ -52,6 +68,7 @@ interface ReadingPaneProps {
 
 export const ReadingPane: React.FC<ReadingPaneProps> = ({
   message,
+  threadMessages = [],
   theme,
   isDraft,
   isInbox,
@@ -68,19 +85,45 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
   onDelete,
   onToggleFlag,
   onTogglePin,
+  onSnooze,
+  onRespondInvite,
   onDownloadAttachment,
   onOpenLink,
   onComposeTo,
 }) => {
   const [allowImagesForThisMsg, setAllowImagesForThisMsg] = useState(false);
   const [forceLightPaper, setForceLightPaper] = useState(false);
+  const [snoozeMenuOpen, setSnoozeMenuOpen] = useState(false);
+  const [expandedThreadIds, setExpandedThreadIds] = useState<Record<string, boolean>>({});
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const cleanupClickRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     setAllowImagesForThisMsg(false);
     setForceLightPaper(false);
+    setSnoozeMenuOpen(false);
+    setExpandedThreadIds({});
   }, [message?.summary.id]);
+
+  const computeSnoozePreset = (preset: "later" | "tomorrow" | "next_week"): string => {
+    const d = new Date();
+    if (preset === "later") {
+      d.setHours(d.getHours() + 3);
+    } else if (preset === "tomorrow") {
+      d.setDate(d.getDate() + 1);
+      d.setHours(8, 0, 0, 0);
+    } else {
+      const daysUntilMon = ((8 - d.getDay()) % 7) || 7;
+      d.setDate(d.getDate() + daysUntilMon);
+      d.setHours(8, 0, 0, 0);
+    }
+    return d.toISOString();
+  };
+
+  const earlierThreadMessages = useMemo(() => {
+    if (!message || threadMessages.length <= 1) return [];
+    return threadMessages.filter((m) => m.summary.id !== message.summary.id);
+  }, [message, threadMessages]);
 
   const attachIframeLinkHandler = useCallback(() => {
     cleanupClickRef.current?.();
@@ -292,6 +335,64 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
                 <MailOpen size={19} />
               </button>
             )}
+            {onSnooze && (
+              <div style={{ position: "relative" }}>
+                <button
+                  className="mobile-icon-btn"
+                  onClick={() => setSnoozeMenuOpen((v) => !v)}
+                  aria-label="Snooze"
+                  title="Snooze"
+                  style={s.snoozedUntil ? { color: "var(--brand)" } : undefined}
+                >
+                  <Clock size={19} />
+                </button>
+                {snoozeMenuOpen && (
+                  <div className="snooze-popover">
+                    {s.snoozedUntil ? (
+                      <button
+                        className="snooze-option"
+                        onClick={() => {
+                          setSnoozeMenuOpen(false);
+                          onSnooze(message, null);
+                        }}
+                      >
+                        Unsnooze now
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          className="snooze-option"
+                          onClick={() => {
+                            setSnoozeMenuOpen(false);
+                            onSnooze(message, computeSnoozePreset("later"));
+                          }}
+                        >
+                          Later today (+3h)
+                        </button>
+                        <button
+                          className="snooze-option"
+                          onClick={() => {
+                            setSnoozeMenuOpen(false);
+                            onSnooze(message, computeSnoozePreset("tomorrow"));
+                          }}
+                        >
+                          Tomorrow, 8:00 AM
+                        </button>
+                        <button
+                          className="snooze-option"
+                          onClick={() => {
+                            setSnoozeMenuOpen(false);
+                            onSnooze(message, computeSnoozePreset("next_week"));
+                          }}
+                        >
+                          Next week, Mon 8:00 AM
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             <button
               className="mobile-icon-btn"
               onClick={() => onToggleFlag(message)}
@@ -364,6 +465,63 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
                 >
                   {useDarkPaper ? <Sun size={15} /> : <Moon size={15} />}
                 </button>
+              )}
+              {onSnooze && (
+                <div style={{ position: "relative" }}>
+                  <button
+                    className="ribbon-btn"
+                    onClick={() => setSnoozeMenuOpen((v) => !v)}
+                    title={s.snoozedUntil ? "Unsnooze" : "Snooze"}
+                    style={s.snoozedUntil ? { color: "var(--brand)" } : undefined}
+                  >
+                    <Clock size={15} />
+                  </button>
+                  {snoozeMenuOpen && (
+                    <div className="snooze-popover">
+                      {s.snoozedUntil ? (
+                        <button
+                          className="snooze-option"
+                          onClick={() => {
+                            setSnoozeMenuOpen(false);
+                            onSnooze(message, null);
+                          }}
+                        >
+                          Unsnooze now
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            className="snooze-option"
+                            onClick={() => {
+                              setSnoozeMenuOpen(false);
+                              onSnooze(message, computeSnoozePreset("later"));
+                            }}
+                          >
+                            Later today (+3h)
+                          </button>
+                          <button
+                            className="snooze-option"
+                            onClick={() => {
+                              setSnoozeMenuOpen(false);
+                              onSnooze(message, computeSnoozePreset("tomorrow"));
+                            }}
+                          >
+                            Tomorrow, 8:00 AM
+                          </button>
+                          <button
+                            className="snooze-option"
+                            onClick={() => {
+                              setSnoozeMenuOpen(false);
+                              onSnooze(message, computeSnoozePreset("next_week"));
+                            }}
+                          >
+                            Next week, Mon 8:00 AM
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
               )}
               <button
                 className="ribbon-btn"
@@ -458,6 +616,121 @@ export const ReadingPane: React.FC<ReadingPaneProps> = ({
           >
             Load images
           </button>
+        </div>
+      )}
+
+      {message.unsubscribeUrl && (
+        <div className="privacy-banner">
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <BellOff size={15} color="var(--fg-secondary)" />
+            <span>This looks like a mailing list or newsletter.</span>
+          </div>
+          <button
+            className="btn-secondary"
+            style={{ height: 26, fontSize: 12 }}
+            onClick={() => {
+              const target = message.unsubscribeUrl || "";
+              if (target.toLowerCase().startsWith("mailto:") && onComposeTo) {
+                const email = target.slice(7).split("?")[0];
+                onComposeTo(email, "Unsubscribe");
+              } else if (target) {
+                onOpenLink(target);
+              }
+            }}
+          >
+            Unsubscribe
+          </button>
+        </div>
+      )}
+
+      {message.calendarInvite && (
+        <div className="invite-card">
+          <div className="invite-card-top">
+            <CalendarIcon size={18} color="var(--brand)" style={{ flexShrink: 0, marginTop: 2 }} />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div className="invite-card-title">{message.calendarInvite.summary}</div>
+              <div className="invite-card-meta">
+                <span>
+                  <Clock size={12} /> {formatFullDate(message.calendarInvite.startIso)}
+                </span>
+                {message.calendarInvite.location && (
+                  <span>
+                    <MapPin size={12} /> {message.calendarInvite.location}
+                  </span>
+                )}
+              </div>
+              {message.calendarInvite.organizer && (
+                <div className="invite-card-org">
+                  Organizer: {message.calendarInvite.organizer}
+                </div>
+              )}
+            </div>
+          </div>
+          {onRespondInvite && (
+            <div className="invite-card-actions">
+              <button
+                className="btn-primary"
+                style={{ height: 28, fontSize: 12 }}
+                onClick={() => onRespondInvite(message, "accepted")}
+              >
+                <Check size={13} />
+                Accept
+              </button>
+              <button
+                className="btn-secondary"
+                style={{ height: 28, fontSize: 12 }}
+                onClick={() => onRespondInvite(message, "tentative")}
+              >
+                <HelpCircle size={13} />
+                Tentative
+              </button>
+              <button
+                className="btn-secondary"
+                style={{ height: 28, fontSize: 12 }}
+                onClick={() => onRespondInvite(message, "declined")}
+              >
+                <X size={13} />
+                Decline
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {earlierThreadMessages.length > 0 && (
+        <div className="thread-stack">
+          {earlierThreadMessages.map((tm) => {
+            const expanded = Boolean(expandedThreadIds[tm.summary.id]);
+            return (
+              <div key={tm.summary.id} className="thread-item">
+                <button
+                  className="thread-item-header"
+                  onClick={() =>
+                    setExpandedThreadIds((prev) => ({
+                      ...prev,
+                      [tm.summary.id]: !prev[tm.summary.id],
+                    }))
+                  }
+                >
+                  {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                  <span className="thread-item-sender">
+                    {tm.summary.fromName || tm.summary.fromEmail}
+                  </span>
+                  {!expanded && (
+                    <span className="thread-item-snippet">{tm.summary.snippet}</span>
+                  )}
+                  <span className="thread-item-date">
+                    {formatShortDate(tm.summary.dateIso)}
+                  </span>
+                </button>
+                {expanded && (
+                  <div className="thread-item-body">
+                    {tm.bodyText || tm.summary.snippet}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 

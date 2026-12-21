@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PenSquare } from "lucide-react";
+import { Folder as FolderIcon, PenSquare, X } from "lucide-react";
 import { mailApi } from "./api/client";
 import { AddAccountModal } from "./components/AddAccountModal";
 import { AppRail } from "./components/AppRail";
@@ -7,7 +7,11 @@ import { CalendarView } from "./components/CalendarView";
 import { CommandRibbon } from "./components/CommandRibbon";
 import { ComposeInitialState, ComposeModal } from "./components/ComposeModal";
 import { ContactsView } from "./components/ContactsView";
-import { FolderSidebar, UNIFIED_INBOX_ID } from "./components/FolderSidebar";
+import {
+  FolderSidebar,
+  SNOOZED_FOLDER_ID,
+  UNIFIED_INBOX_ID,
+} from "./components/FolderSidebar";
 import { HeaderBar } from "./components/HeaderBar";
 import { InboxTab, MessageList } from "./components/MessageList";
 import { MobileBottomNav } from "./components/MobileBottomNav";
@@ -47,12 +51,23 @@ const DEFAULT_SETTINGS: AppSettings = {
   signatureHtml: "",
   autoSyncMinutes: 5,
   notificationsEnabled: true,
+  conversationView: true,
+  swipeLeftAction: "delete",
+  swipeRightAction: "toggle_read",
+  biometricLockEnabled: false,
   microsoftClientId: "",
   microsoftTenantId: "common",
   googleClientId: "",
   googleClientSecret: "",
   oauthRedirectUri: "http://127.0.0.1:42813/oauth/callback",
 };
+
+interface ToastState {
+  message: string;
+  undoLabel?: string;
+  onUndo?: () => Promise<void> | void;
+  durationMs?: number;
+}
 
 export const App: React.FC = () => {
   const isMobile = useIsMobile();
@@ -69,6 +84,7 @@ export const App: React.FC = () => {
   const [messages, setMessages] = useState<MessageSummary[]>([]);
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
   const [selectedDetail, setSelectedDetail] = useState<MessageDetail | null>(null);
+  const [threadMessages, setThreadMessages] = useState<MessageDetail[]>([]);
 
   // Outlook Mobile navigation & bulk-selection state
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
@@ -76,6 +92,12 @@ export const App: React.FC = () => {
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkMoveOpen, setBulkMoveOpen] = useState(false);
+  const [createFolderAccountId, setCreateFolderAccountId] = useState<string | null>(null);
+  const [newFolderName, setNewFolderName] = useState("");
+  const [isLoadingOlder, setIsLoadingOlder] = useState(false);
+  const [isSyncingGoogleCal, setIsSyncingGoogleCal] = useState(false);
+  const [isSyncingGoogleContacts, setIsSyncingGoogleContacts] = useState(false);
 
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
@@ -88,17 +110,30 @@ export const App: React.FC = () => {
   }>({ open: false, tab: "general" });
 
   const [isSyncing, setIsSyncing] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const pendingSendTimerRef = useRef<number | null>(null);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-  }, []);
+  const showToast = useCallback(
+    (
+      msg: string,
+      options?: { undoLabel?: string; onUndo?: () => Promise<void> | void; durationMs?: number }
+    ) => {
+      setToast({
+        message: msg,
+        undoLabel: options?.undoLabel,
+        onUndo: options?.onUndo,
+        durationMs: options?.durationMs,
+      });
+    },
+    []
+  );
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 3400);
+    const ms = toast.durationMs ?? (toast.onUndo ? 5500 : 3400);
+    const t = setTimeout(() => setToast(null), ms);
     return () => clearTimeout(t);
   }, [toast]);
 
@@ -125,8 +160,8 @@ export const App: React.FC = () => {
     setCalendarEvents(loadedEvents);
     setContacts(loadedContacts);
 
-    if (preserveFolderId === UNIFIED_INBOX_ID) {
-      setSelectedFolderId(UNIFIED_INBOX_ID);
+    if (preserveFolderId === UNIFIED_INBOX_ID || preserveFolderId === SNOOZED_FOLDER_ID) {
+      setSelectedFolderId(preserveFolderId);
       return;
     }
 
@@ -148,6 +183,7 @@ export const App: React.FC = () => {
   }, [refreshBootstrap, showToast]);
 
   const isUnifiedInbox = selectedFolderId === UNIFIED_INBOX_ID;
+  const isSnoozedView = selectedFolderId === SNOOZED_FOLDER_ID;
 
   const inboxUnreadCount = useMemo(
     () =>
@@ -173,8 +209,20 @@ export const App: React.FC = () => {
         sortOrder: 0,
       };
     }
+    if (isSnoozedView) {
+      return {
+        id: SNOOZED_FOLDER_ID,
+        accountId: "snoozed",
+        name: "Snoozed",
+        remoteName: "Snoozed",
+        role: "snoozed",
+        unreadCount: 0,
+        totalCount: messages.length,
+        sortOrder: 0,
+      };
+    }
     return folders.find((f) => f.id === selectedFolderId);
-  }, [folders, selectedFolderId, isUnifiedInbox, inboxUnreadCount]);
+  }, [folders, selectedFolderId, isUnifiedInbox, isSnoozedView, inboxUnreadCount, messages.length]);
 
   const accountColors = useMemo(() => {
     const map: Record<string, string> = {};
@@ -228,9 +276,30 @@ export const App: React.FC = () => {
     setFolders(loadedFolders);
   }, []);
 
+  const displayedMessages = useMemo(() => {
+    if (
+      !settings.conversationView ||
+      searchQuery.trim() ||
+      currentFolder?.role === "drafts" ||
+      isSnoozedView
+    ) {
+      return messages;
+    }
+    const seen = new Set<string>();
+    const out: MessageSummary[] = [];
+    for (const m of messages) {
+      const key = `${m.accountId}::${m.threadId || m.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(m);
+    }
+    return out;
+  }, [messages, settings.conversationView, searchQuery, currentFolder?.role, isSnoozedView]);
+
   useEffect(() => {
     if (!selectedMessageId) {
       setSelectedDetail(null);
+      setThreadMessages([]);
       return;
     }
     let cancelled = false;
@@ -239,6 +308,18 @@ export const App: React.FC = () => {
       .then((detail) => {
         if (!cancelled) {
           setSelectedDetail(detail);
+          if (settings.conversationView && (detail.summary.threadCount ?? 1) > 1) {
+            mailApi
+              .getThreadMessages(detail.summary.accountId, detail.summary.threadId)
+              .then((t) => {
+                if (!cancelled) setThreadMessages(t);
+              })
+              .catch(() => {
+                if (!cancelled) setThreadMessages([]);
+              });
+          } else {
+            setThreadMessages([]);
+          }
         }
       })
       .catch((err) => {
@@ -249,7 +330,7 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [selectedMessageId, showToast]);
+  }, [selectedMessageId, settings.conversationView, showToast]);
 
   const handleSelectMessage = useCallback(
     async (msg: MessageSummary) => {
@@ -283,10 +364,24 @@ export const App: React.FC = () => {
     [currentAccount?.id, accounts]
   );
 
-  const buildQuotedBody = (detail: MessageDetail) => {
-    const s = detail.summary;
-    return `<p><br/></p>${settings.signatureHtml || ""}<hr style="border:none;border-top:1px solid #d1d1d1;margin:16px 0;"/><div style="font-size:12.5px;color:#605E5C;"><strong>From:</strong> ${s.fromName} &lt;${s.fromEmail}&gt;<br/><strong>Sent:</strong> ${formatFullDate(s.dateIso)}<br/><strong>Subject:</strong> ${s.subject}</div><blockquote style="border-left:3px solid #d1d1d1;margin:10px 0;padding-left:12px;">${detail.bodyHtml || detail.bodyText}</blockquote>`;
-  };
+  const resolveSignatureForAccount = useCallback(
+    (accId?: string) => {
+      const acc = accounts.find((a) => a.id === accId);
+      const custom = acc?.signatureHtml?.trim();
+      return custom || settings.signatureHtml || "";
+    },
+    [accounts, settings.signatureHtml]
+  );
+
+  const buildQuotedBody = useCallback(
+    (detail: MessageDetail) => {
+      const s = detail.summary;
+      const sig = resolveSignatureForAccount(s.accountId);
+      const sigHtml = sig ? `<div data-horizon-sig="1">${sig}</div>` : "";
+      return `<p><br/></p>${sigHtml}<hr style="border:none;border-top:1px solid #d1d1d1;margin:16px 0;"/><div style="font-size:12.5px;color:#605E5C;"><strong>From:</strong> ${s.fromName} &lt;${s.fromEmail}&gt;<br/><strong>Sent:</strong> ${formatFullDate(s.dateIso)}<br/><strong>Subject:</strong> ${s.subject}</div><blockquote style="border-left:3px solid #d1d1d1;margin:10px 0;padding-left:12px;">${detail.bodyHtml || detail.bodyText}</blockquote>`;
+    },
+    [resolveSignatureForAccount]
+  );
 
   const handleReply = useCallback(
     (detail: MessageDetail | null) => {
@@ -380,13 +475,24 @@ export const App: React.FC = () => {
 
   const handleDeleteMessage = useCallback(
     async (msgId: string) => {
+      const existing = messages.find((m) => m.id === msgId);
+      const originalFolderId = existing?.folderId;
       const permanent = await mailApi.deleteMessage(msgId);
       await Promise.all([refreshMessages(), refreshFoldersOnly()]);
-      showToast(
-        permanent ? "Message permanently deleted." : "Message moved to Deleted Items."
-      );
+      if (!permanent && originalFolderId) {
+        showToast("Message moved to Deleted Items.", {
+          undoLabel: "Undo",
+          onUndo: async () => {
+            await mailApi.moveMessage(msgId, originalFolderId);
+            await Promise.all([refreshMessages(), refreshFoldersOnly()]);
+            showToast("Message restored.");
+          },
+        });
+      } else {
+        showToast("Message permanently deleted.");
+      }
     },
-    [refreshMessages, refreshFoldersOnly, showToast]
+    [messages, refreshMessages, refreshFoldersOnly, showToast]
   );
 
   const handleToggleSelectId = useCallback((id: string) => {
@@ -397,17 +503,23 @@ export const App: React.FC = () => {
 
   const handleToggleSelectAll = useCallback(() => {
     setSelectedIds((prev) => {
-      const visibleIds = messages.map((m) => m.id);
+      const visibleIds = displayedMessages.map((m) => m.id);
       if (visibleIds.length > 0 && visibleIds.every((id) => prev.includes(id))) {
         return [];
       }
       return visibleIds;
     });
-  }, [messages]);
+  }, [displayedMessages]);
 
   const handleBulkDelete = useCallback(async () => {
     if (selectedIds.length === 0) return;
     const ids = [...selectedIds];
+    const originals = ids
+      .map((id) => {
+        const m = messages.find((x) => x.id === id);
+        return m ? { id, folderId: m.folderId } : null;
+      })
+      .filter((x): x is { id: string; folderId: string } => Boolean(x));
     setSelectedIds([]);
     let permanentCount = 0;
     for (const id of ids) {
@@ -415,18 +527,32 @@ export const App: React.FC = () => {
       if (perm) permanentCount += 1;
     }
     await Promise.all([refreshMessages(), refreshFoldersOnly()]);
-    showToast(
-      permanentCount === ids.length
-        ? `Permanently deleted ${ids.length} ${ids.length === 1 ? "message" : "messages"}.`
-        : `Moved ${ids.length} ${ids.length === 1 ? "message" : "messages"} to Deleted Items.`
-    );
-  }, [selectedIds, refreshMessages, refreshFoldersOnly, showToast]);
+    if (permanentCount === ids.length) {
+      showToast(
+        `Permanently deleted ${ids.length} ${ids.length === 1 ? "message" : "messages"}.`
+      );
+    } else {
+      showToast(
+        `Moved ${ids.length} ${ids.length === 1 ? "message" : "messages"} to Deleted Items.`,
+        {
+          undoLabel: "Undo",
+          onUndo: async () => {
+            for (const item of originals) {
+              await mailApi.moveMessage(item.id, item.folderId);
+            }
+            await Promise.all([refreshMessages(), refreshFoldersOnly()]);
+            showToast("Messages restored.");
+          },
+        }
+      );
+    }
+  }, [selectedIds, messages, refreshMessages, refreshFoldersOnly, showToast]);
 
   const handleBulkArchive = useCallback(async () => {
     if (selectedIds.length === 0) return;
     const ids = [...selectedIds];
+    const moved: { id: string; folderId: string }[] = [];
     setSelectedIds([]);
-    let archived = 0;
     for (const id of ids) {
       const msg = messages.find((m) => m.id === id);
       if (!msg) continue;
@@ -435,13 +561,58 @@ export const App: React.FC = () => {
       );
       if (!target) continue;
       await mailApi.moveMessage(id, target.id);
-      archived += 1;
+      moved.push({ id, folderId: msg.folderId });
     }
     await Promise.all([refreshMessages(), refreshFoldersOnly()]);
-    if (archived > 0) {
-      showToast(`Archived ${archived} ${archived === 1 ? "message" : "messages"}.`);
+    if (moved.length > 0) {
+      showToast(
+        `Archived ${moved.length} ${moved.length === 1 ? "message" : "messages"}.`,
+        {
+          undoLabel: "Undo",
+          onUndo: async () => {
+            for (const item of moved) {
+              await mailApi.moveMessage(item.id, item.folderId);
+            }
+            await Promise.all([refreshMessages(), refreshFoldersOnly()]);
+            showToast("Archive undone.");
+          },
+        }
+      );
     }
   }, [selectedIds, messages, folders, refreshMessages, refreshFoldersOnly, showToast]);
+
+  const handleBulkMoveToFolder = useCallback(
+    async (targetFolder: Folder) => {
+      if (selectedIds.length === 0) return;
+      const ids = [...selectedIds];
+      const moved: { id: string; folderId: string }[] = [];
+      setSelectedIds([]);
+      setBulkMoveOpen(false);
+      for (const id of ids) {
+        const msg = messages.find((m) => m.id === id);
+        if (!msg) continue;
+        await mailApi.moveMessage(id, targetFolder.id);
+        moved.push({ id, folderId: msg.folderId });
+      }
+      await Promise.all([refreshMessages(), refreshFoldersOnly()]);
+      if (moved.length > 0) {
+        showToast(
+          `Moved ${moved.length} ${moved.length === 1 ? "message" : "messages"} to ${targetFolder.name}.`,
+          {
+            undoLabel: "Undo",
+            onUndo: async () => {
+              for (const item of moved) {
+                await mailApi.moveMessage(item.id, item.folderId);
+              }
+              await Promise.all([refreshMessages(), refreshFoldersOnly()]);
+              showToast("Move undone.");
+            },
+          }
+        );
+      }
+    },
+    [selectedIds, messages, refreshMessages, refreshFoldersOnly, showToast]
+  );
 
   const handleBulkToggleRead = useCallback(async () => {
     if (selectedIds.length === 0) return;
@@ -494,12 +665,178 @@ export const App: React.FC = () => {
         (f) => f.accountId === msg.accountId && f.role === role
       );
       if (!target) return;
+      const originalFolderId = msg.folderId;
       await mailApi.moveMessage(msg.id, target.id);
       await Promise.all([refreshMessages(), refreshFoldersOnly()]);
-      showToast(`Moved to ${label}.`);
+      showToast(`Moved to ${label}.`, {
+        undoLabel: "Undo",
+        onUndo: async () => {
+          await mailApi.moveMessage(msg.id, originalFolderId);
+          await Promise.all([refreshMessages(), refreshFoldersOnly()]);
+          showToast("Move undone.");
+        },
+      });
     },
     [folders, refreshMessages, refreshFoldersOnly, showToast]
   );
+
+  const handleSnoozeMessage = useCallback(
+    async (detail: MessageDetail, untilIso: string | null) => {
+      const msgId = detail.summary.id;
+      const prevSnooze = detail.summary.snoozedUntil ?? null;
+      await mailApi.snoozeMessage(msgId, untilIso);
+      await Promise.all([refreshMessages(), refreshFoldersOnly()]);
+      if (isMobile) setMobileReadingOpen(false);
+      if (untilIso) {
+        showToast("Message snoozed.", {
+          undoLabel: "Undo",
+          onUndo: async () => {
+            await mailApi.snoozeMessage(msgId, prevSnooze);
+            await Promise.all([refreshMessages(), refreshFoldersOnly()]);
+            showToast("Snooze cancelled.");
+          },
+        });
+      } else {
+        showToast("Message returned to Inbox.");
+      }
+    },
+    [isMobile, refreshMessages, refreshFoldersOnly, showToast]
+  );
+
+  const handleRespondInvite = useCallback(
+    async (detail: MessageDetail, status: "accepted" | "tentative" | "declined") => {
+      const inv = detail.calendarInvite;
+      if (!inv) return;
+      if (status !== "declined") {
+        await mailApi.saveCalendarEvent({
+          id: `ics-${detail.summary.id}`,
+          accountId: detail.summary.accountId,
+          title: status === "tentative" ? `[Tentative] ${inv.summary}` : inv.summary,
+          description: inv.description || `From: ${detail.summary.fromEmail}`,
+          location: inv.location || "",
+          startIso: inv.startIso,
+          endIso: inv.endIso,
+          allDay: false,
+          color: accountColors[detail.summary.accountId] || "#0F6CBD",
+          attendees: inv.organizer ? [inv.organizer] : [],
+        });
+        const updated = await mailApi.listCalendarEvents();
+        setCalendarEvents(updated);
+        showToast(
+          status === "accepted"
+            ? `Accepted "${inv.summary}" and added to Calendar.`
+            : `Marked "${inv.summary}" as Tentative in Calendar.`
+        );
+      } else {
+        showToast(`Declined "${inv.summary}".`);
+      }
+    },
+    [accountColors, showToast]
+  );
+
+  const handleEmptyCurrentFolder = useCallback(async () => {
+    if (!currentFolder || !["trash", "junk"].includes(currentFolder.role)) return;
+    try {
+      const deleted = await mailApi.emptyFolder(currentFolder.id);
+      await Promise.all([refreshMessages(), refreshFoldersOnly()]);
+      showToast(
+        `Emptied ${currentFolder.name} (${deleted} ${deleted === 1 ? "item" : "items"} removed).`
+      );
+    } catch (err) {
+      showToast(`Failed emptying folder: ${String(err)}`);
+    }
+  }, [currentFolder, refreshMessages, refreshFoldersOnly, showToast]);
+
+  const handleLoadOlderMessages = useCallback(async () => {
+    if (!currentFolder || isUnifiedInbox || isSnoozedView || isLoadingOlder) return;
+    setIsLoadingOlder(true);
+    try {
+      const loaded = await mailApi.loadOlderMessages(currentFolder.id, 40);
+      await Promise.all([refreshMessages(), refreshFoldersOnly()]);
+      showToast(
+        loaded > 0
+          ? `Loaded ${loaded} older ${loaded === 1 ? "email" : "emails"}.`
+          : "No older emails found on server."
+      );
+    } catch (err) {
+      showToast(`Load older failed: ${String(err)}`);
+    } finally {
+      setIsLoadingOlder(false);
+    }
+  }, [
+    currentFolder,
+    isUnifiedInbox,
+    isSnoozedView,
+    isLoadingOlder,
+    refreshMessages,
+    refreshFoldersOnly,
+    showToast,
+  ]);
+
+  const handleCreateCustomFolder = useCallback(async () => {
+    if (!createFolderAccountId || !newFolderName.trim()) return;
+    try {
+      const created = await mailApi.createFolder(
+        createFolderAccountId,
+        newFolderName.trim()
+      );
+      await refreshFoldersOnly();
+      setCreateFolderAccountId(null);
+      setNewFolderName("");
+      setSelectedFolderId(created.id);
+      showToast(`Created folder "${created.name}".`);
+    } catch (err) {
+      showToast(`Create folder failed: ${String(err)}`);
+    }
+  }, [createFolderAccountId, newFolderName, refreshFoldersOnly, showToast]);
+
+  const handleSyncGoogleCalendar = useCallback(async () => {
+    const googleAccounts = accounts.filter(
+      (a) => a.provider === "google" && a.authType === "oauth2"
+    );
+    if (googleAccounts.length === 0) {
+      showToast("Connect a Gmail OAuth account first to sync Google Calendar.");
+      return;
+    }
+    setIsSyncingGoogleCal(true);
+    try {
+      let total = 0;
+      for (const acc of googleAccounts) {
+        total += await mailApi.syncGoogleCalendar(acc.id);
+      }
+      const updated = await mailApi.listCalendarEvents();
+      setCalendarEvents(updated);
+      showToast(`Synced ${total} Google Calendar ${total === 1 ? "event" : "events"}.`);
+    } catch (err) {
+      showToast(String(err), { durationMs: 6500 });
+    } finally {
+      setIsSyncingGoogleCal(false);
+    }
+  }, [accounts, showToast]);
+
+  const handleSyncGoogleContacts = useCallback(async () => {
+    const googleAccounts = accounts.filter(
+      (a) => a.provider === "google" && a.authType === "oauth2"
+    );
+    if (googleAccounts.length === 0) {
+      showToast("Connect a Gmail OAuth account first to sync Google Contacts.");
+      return;
+    }
+    setIsSyncingGoogleContacts(true);
+    try {
+      let total = 0;
+      for (const acc of googleAccounts) {
+        total += await mailApi.syncGoogleContacts(acc.id);
+      }
+      const updated = await mailApi.listContacts();
+      setContacts(updated);
+      showToast(`Synced ${total} Google ${total === 1 ? "contact" : "contacts"}.`);
+    } catch (err) {
+      showToast(String(err), { durationMs: 6500 });
+    } finally {
+      setIsSyncingGoogleContacts(false);
+    }
+  }, [accounts, showToast]);
 
   const handleToggleFlag = useCallback(
     async (msg: MessageSummary) => {
@@ -673,6 +1010,29 @@ export const App: React.FC = () => {
     }
   }, [settings.notificationsEnabled]);
 
+  // Periodic wake-up check for due snoozed messages (every 60s + on mount)
+  useEffect(() => {
+    const checkSnoozed = async () => {
+      try {
+        const woken = await mailApi.wakeDueSnoozedMessages();
+        if (woken.length > 0) {
+          await Promise.all([refreshMessagesRef.current(), refreshFoldersRef.current()]);
+          if (settings.notificationsEnabled) {
+            await notifyNewMessages(woken);
+          }
+          showToast(
+            `${woken.length} snoozed ${woken.length === 1 ? "email" : "emails"} returned to Inbox.`
+          );
+        }
+      } catch {
+        // Ignore transient errors
+      }
+    };
+    checkSnoozed();
+    const id = window.setInterval(checkSnoozed, 60_000);
+    return () => window.clearInterval(id);
+  }, [settings.notificationsEnabled, showToast]);
+
   // Refresh local DB state when app returns to foreground (picks up Android background sync & notification actions)
   useEffect(() => {
     const onVisible = () => {
@@ -771,9 +1131,60 @@ export const App: React.FC = () => {
   };
 
   const handleSendEmail = async (input: ComposeEmailInput) => {
-    await mailApi.sendEmail(input);
-    await Promise.all([refreshMessages(), refreshFoldersOnly()]);
-    showToast("Email sent.");
+    // 5-second Undo Send window before actually transmitting over SMTP
+    if (pendingSendTimerRef.current !== null) {
+      window.clearTimeout(pendingSendTimerRef.current);
+      pendingSendTimerRef.current = null;
+    }
+
+    const executeSend = async () => {
+      pendingSendTimerRef.current = null;
+      try {
+        await mailApi.sendEmail(input);
+        await Promise.all([refreshMessagesRef.current(), refreshFoldersRef.current()]);
+        showToast("Email sent.");
+      } catch (err) {
+        showToast(`Send failed: ${String(err)}`, { durationMs: 6000 });
+        setComposeState({
+          accountId: input.accountId,
+          draftId: input.draftId,
+          to: input.to.join(", "),
+          cc: input.cc.join(", "),
+          bcc: input.bcc.join(", "),
+          subject: input.subject,
+          bodyHtml: input.bodyHtml,
+          inReplyTo: input.inReplyTo,
+          attachments: input.attachments,
+        });
+      }
+    };
+
+    pendingSendTimerRef.current = window.setTimeout(() => {
+      executeSend();
+    }, 5000);
+
+    showToast("Sending email in 5s...", {
+      undoLabel: "Undo send",
+      durationMs: 5000,
+      onUndo: () => {
+        if (pendingSendTimerRef.current !== null) {
+          window.clearTimeout(pendingSendTimerRef.current);
+          pendingSendTimerRef.current = null;
+        }
+        setComposeState({
+          accountId: input.accountId,
+          draftId: input.draftId,
+          to: input.to.join(", "),
+          cc: input.cc.join(", "),
+          bcc: input.bcc.join(", "),
+          subject: input.subject,
+          bodyHtml: input.bodyHtml,
+          inReplyTo: input.inReplyTo,
+          attachments: input.attachments,
+        });
+        showToast("Send cancelled — draft reopened.");
+      },
+    });
   };
 
   const handleSaveDraft = async (input: ComposeEmailInput) => {
@@ -830,10 +1241,23 @@ export const App: React.FC = () => {
 
   const showMobileReading = isMobile && activeModule === "mail" && mobileReadingOpen && Boolean(selectedDetail);
   const allVisibleSelected =
-    messages.length > 0 && messages.every((m) => selectedIds.includes(m.id));
-  const anySelectedUnread = messages.some(
+    displayedMessages.length > 0 &&
+    displayedMessages.every((m) => selectedIds.includes(m.id));
+  const anySelectedUnread = displayedMessages.some(
     (m) => selectedIds.includes(m.id) && !m.isRead
   );
+  const hasGoogleOAuthAccount = accounts.some(
+    (a) => a.provider === "google" && a.authType === "oauth2"
+  );
+  const canEmptyCurrentFolder =
+    !isUnifiedInbox &&
+    !isSnoozedView &&
+    (currentFolder?.role === "trash" || currentFolder?.role === "junk");
+  const canLoadOlderInCurrentFolder =
+    Boolean(currentFolder) &&
+    !isUnifiedInbox &&
+    !isSnoozedView &&
+    currentAccount?.authType !== "demo";
 
   return (
     <div className={`app-shell ${isMobile ? "mobile-shell" : ""}`}>
@@ -868,6 +1292,7 @@ export const App: React.FC = () => {
             onClearSelection={() => setSelectedIds([])}
             onToggleSelectAll={handleToggleSelectAll}
             onBulkArchive={handleBulkArchive}
+            onBulkMove={() => setBulkMoveOpen(true)}
             onBulkDelete={handleBulkDelete}
             onBulkToggleRead={handleBulkToggleRead}
             onBulkFlag={handleBulkFlag}
@@ -959,6 +1384,14 @@ export const App: React.FC = () => {
                       setSelectedFolderId(UNIFIED_INBOX_ID);
                       setSearchQuery("");
                     }}
+                    onSelectSnoozed={() => {
+                      setSelectedFolderId(SNOOZED_FOLDER_ID);
+                      setSearchQuery("");
+                    }}
+                    onRequestCreateFolder={(accId) => {
+                      setCreateFolderAccountId(accId);
+                      setNewFolderName("");
+                    }}
                     onOpenAddAccount={() => setAddAccountOpen(true)}
                   />
                 )}
@@ -967,7 +1400,7 @@ export const App: React.FC = () => {
                   {(!isMobile || !showMobileReading) && (
                     <MessageList
                       folder={currentFolder}
-                      messages={messages}
+                      messages={displayedMessages}
                       selectedMessageId={selectedMessageId}
                       selectedIds={selectedIds}
                       activeTab={activeTab}
@@ -976,8 +1409,16 @@ export const App: React.FC = () => {
                       isMobile={isMobile}
                       mobileFilterOpen={mobileFilterOpen}
                       isUnified={isUnifiedInbox}
+                      conversationView={settings.conversationView}
                       accountColors={accountColors}
                       isSyncing={isSyncing}
+                      swipeLeftAction={settings.swipeLeftAction}
+                      swipeRightAction={settings.swipeRightAction}
+                      canEmptyFolder={canEmptyCurrentFolder}
+                      canLoadOlder={canLoadOlderInCurrentFolder}
+                      isLoadingOlder={isLoadingOlder}
+                      onEmptyFolder={handleEmptyCurrentFolder}
+                      onLoadOlder={handleLoadOlderMessages}
                       onPullToRefresh={handleSyncAll}
                       onTabChange={setActiveTab}
                       onFilterChange={setActiveFilter}
@@ -993,6 +1434,7 @@ export const App: React.FC = () => {
                       onQuickToggleRead={handleToggleRead}
                       onQuickToggleFlag={handleToggleFlag}
                       onQuickTogglePin={handleTogglePin}
+                      onQuickArchive={(m) => handleMoveToRole(m, "archive", "Archive")}
                       onQuickDelete={(m) => handleDeleteMessage(m.id)}
                     />
                   )}
@@ -1000,6 +1442,7 @@ export const App: React.FC = () => {
                   {(!isMobile || showMobileReading) && (
                     <ReadingPane
                       message={selectedDetail}
+                      threadMessages={threadMessages}
                       theme={settings.theme}
                       isMobile={isMobile}
                       isDraft={
@@ -1038,6 +1481,8 @@ export const App: React.FC = () => {
                       }}
                       onToggleFlag={(d) => handleToggleFlag(d.summary)}
                       onTogglePin={(d) => handleTogglePin(d.summary)}
+                      onSnooze={handleSnoozeMessage}
+                      onRespondInvite={handleRespondInvite}
                       onDownloadAttachment={handleDownloadAttachment}
                       onOpenLink={handleOpenExternalLink}
                       onComposeTo={(email, subject) => {
@@ -1054,6 +1499,8 @@ export const App: React.FC = () => {
             <CalendarView
               accounts={accounts}
               events={calendarEvents}
+              isSyncingGoogle={isSyncingGoogleCal}
+              onSyncGoogleCalendar={handleSyncGoogleCalendar}
               onSaveEvent={handleSaveCalendarEvent}
               onDeleteEvent={handleDeleteCalendarEvent}
             />
@@ -1063,6 +1510,9 @@ export const App: React.FC = () => {
             <ContactsView
               contacts={contacts}
               isMobile={isMobile}
+              hasGoogleAccount={hasGoogleOAuthAccount}
+              isSyncingGoogle={isSyncingGoogleContacts}
+              onSyncGoogleContacts={handleSyncGoogleContacts}
               onSaveContact={handleSaveContact}
               onDeleteContact={handleDeleteContact}
               onComposeTo={(email) => {
@@ -1120,6 +1570,16 @@ export const App: React.FC = () => {
             setSearchQuery("");
             setActiveModule("mail");
             setMobileReadingOpen(false);
+          }}
+          onSelectSnoozed={() => {
+            setSelectedFolderId(SNOOZED_FOLDER_ID);
+            setSearchQuery("");
+            setActiveModule("mail");
+            setMobileReadingOpen(false);
+          }}
+          onRequestCreateFolder={(accId) => {
+            setCreateFolderAccountId(accId);
+            setNewFolderName("");
           }}
           onSelectAccount={(acc) => {
             const accInbox =
@@ -1182,6 +1642,12 @@ export const App: React.FC = () => {
             }
             showToast("Settings saved.");
           }}
+          onSaveAccountSignature={async (accountId, signatureHtml) => {
+            await mailApi.updateAccountSignature(accountId, signatureHtml);
+            const updatedAccounts = await mailApi.listAccounts();
+            setAccounts(updatedAccounts);
+            showToast("Account signature saved.");
+          }}
           onDeleteAccount={handleDeleteAccount}
           onOpenAddAccount={() => setAddAccountOpen(true)}
           onSendTestNotification={async () => {
@@ -1193,10 +1659,113 @@ export const App: React.FC = () => {
                 : "Notifications permission denied or unavailable."
             );
           }}
+          onCheckForUpdates={() => mailApi.checkForUpdates()}
+          onOpenExternalUrl={handleOpenExternalLink}
         />
       )}
 
-      {toast && <div className="toast-bar">{toast}</div>}
+      {bulkMoveOpen && (
+        <div className="modal-backdrop" onClick={() => setBulkMoveOpen(false)}>
+          <div
+            className="modal-card"
+            style={{ maxWidth: 420 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <h3>Move {selectedIds.length} selected to folder</h3>
+              <button className="ribbon-btn" onClick={() => setBulkMoveOpen(false)}>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="modal-body" style={{ gap: 6 }}>
+              {currentAccountFolders.map((f) => (
+                <button
+                  key={f.id}
+                  className="folder-item"
+                  style={{ width: "100%", padding: "10px 12px", fontSize: 14 }}
+                  onClick={() => handleBulkMoveToFolder(f)}
+                >
+                  <FolderIcon size={15} />
+                  <span className="folder-name">{f.name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {createFolderAccountId && (
+        <div className="modal-backdrop" onClick={() => setCreateFolderAccountId(null)}>
+          <div
+            className="modal-card"
+            style={{ maxWidth: 420 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <h3>Create new folder</h3>
+              <button
+                className="ribbon-btn"
+                onClick={() => setCreateFolderAccountId(null)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="modal-body">
+              <div className="form-row">
+                <label className="form-label">Folder name</label>
+                <input
+                  className="form-input"
+                  value={newFolderName}
+                  onChange={(e) => setNewFolderName(e.target.value)}
+                  placeholder="e.g. Receipts, Travel, Clients"
+                  autoFocus
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && newFolderName.trim()) {
+                      handleCreateCustomFolder();
+                    }
+                  }}
+                />
+              </div>
+            </div>
+            <div className="modal-footer">
+              <div />
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  className="btn-secondary"
+                  onClick={() => setCreateFolderAccountId(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  className="btn-primary"
+                  disabled={!newFolderName.trim()}
+                  onClick={handleCreateCustomFolder}
+                >
+                  Create folder
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toast && (
+        <div className="toast-bar">
+          <span>{toast.message}</span>
+          {toast.onUndo && (
+            <button
+              className="toast-undo-btn"
+              onClick={() => {
+                const fn = toast.onUndo;
+                setToast(null);
+                if (fn) Promise.resolve(fn()).catch(() => {});
+              }}
+            >
+              {toast.undoLabel || "Undo"}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 };

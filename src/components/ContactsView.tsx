@@ -7,6 +7,7 @@ import {
   Pencil,
   Phone,
   Plus,
+  RefreshCw,
   Search,
   Star,
   Trash2,
@@ -18,6 +19,9 @@ import { colorForString, getInitials } from "../utils/format";
 interface ContactsViewProps {
   contacts: Contact[];
   isMobile?: boolean;
+  hasGoogleAccount?: boolean;
+  isSyncingGoogle?: boolean;
+  onSyncGoogleContacts?: () => Promise<void>;
   onSaveContact: (input: SaveContactInput) => Promise<void>;
   onDeleteContact: (id: string) => Promise<void>;
   onComposeTo: (email: string) => void;
@@ -26,6 +30,9 @@ interface ContactsViewProps {
 export const ContactsView: React.FC<ContactsViewProps> = ({
   contacts,
   isMobile = false,
+  hasGoogleAccount = false,
+  isSyncingGoogle = false,
+  onSyncGoogleContacts,
   onSaveContact,
   onDeleteContact,
   onComposeTo,
@@ -98,12 +105,25 @@ export const ContactsView: React.FC<ContactsViewProps> = ({
               gap: 10,
             }}
           >
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
               <span style={{ fontWeight: 600, fontSize: 15 }}>People ({filtered.length})</span>
-              <button className="btn-primary" onClick={openNew}>
-                <Plus size={14} />
-                New contact
-              </button>
+              <div style={{ display: "flex", gap: 6 }}>
+                {hasGoogleAccount && onSyncGoogleContacts && (
+                  <button
+                    className="btn-secondary"
+                    disabled={isSyncingGoogle}
+                    onClick={onSyncGoogleContacts}
+                    title="Sync Google Contacts"
+                  >
+                    <RefreshCw size={13} className={isSyncingGoogle ? "spin" : ""} />
+                    {isSyncingGoogle ? "Syncing..." : "Sync Google"}
+                  </button>
+                )}
+                <button className="btn-primary" onClick={openNew}>
+                  <Plus size={14} />
+                  New contact
+                </button>
+              </div>
             </div>
             <div style={{ position: "relative" }}>
               <Search

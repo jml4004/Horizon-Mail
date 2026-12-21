@@ -3,11 +3,12 @@ use crate::imap_client;
 use crate::models::{
     Account, AccountSecrets, AddImapAccountInput, AppSettings, AttachmentPayload, CalendarEvent,
     ComposeEmailInput, Contact, EmailAddress, Folder, MessageDetail, MessageFilter, MessageSummary,
-    SaveCalendarEventInput, SaveContactInput, StartOAuthInput, SyncResult,
+    SaveCalendarEventInput, SaveContactInput, StartOAuthInput, SyncResult, UpdateCheckResult,
 };
 use crate::oauth;
 use crate::smtp_client;
-use chrono::Utc;
+use chrono::{Duration, Utc};
+use serde_json::Value;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
@@ -68,6 +69,7 @@ pub async fn add_imap_account(
             color,
             is_default: false,
             last_synced_at: None,
+            signature_html: String::new(),
         },
         password: Some(input.password),
         access_token: None,
@@ -128,6 +130,17 @@ pub async fn start_oauth_signin(
 #[tauri::command]
 pub fn delete_account(state: State<'_, AppState>, account_id: String) -> Result<(), String> {
     state.db.delete_account(&account_id)
+}
+
+#[tauri::command]
+pub fn update_account_signature(
+    state: State<'_, AppState>,
+    account_id: String,
+    signature_html: String,
+) -> Result<(), String> {
+    state
+        .db
+        .update_account_signature(&account_id, &signature_html)
 }
 
 #[tauri::command]
@@ -554,4 +567,437 @@ pub fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
     app.opener()
         .open_url(trimmed, None::<&str>)
         .map_err(|e| format!("Could not open link: {e}"))
+}
+
+#[tauri::command]
+pub fn get_thread_messages(
+    state: State<'_, AppState>,
+    account_id: String,
+    thread_id: String,
+) -> Result<Vec<MessageDetail>, String> {
+    state.db.get_thread_messages(&account_id, &thread_id)
+}
+
+#[tauri::command]
+pub async fn load_older_messages(
+    state: State<'_, AppState>,
+    folder_id: String,
+    batch_size: Option<usize>,
+) -> Result<usize, String> {
+    let folder = state.db.get_folder(&folder_id)?;
+    let secrets = state.db.get_account_secrets(&folder.account_id)?;
+    if secrets.account.auth_type == "demo" {
+        return Ok(0);
+    }
+    let token = if secrets.account.auth_type == "oauth2" {
+        Some(oauth::ensure_valid_access_token(&state.db, &secrets).await?)
+    } else {
+        None
+    };
+    let db = state.db.clone();
+    let remote_name = folder.remote_name.clone();
+    let role = folder.role.clone();
+    let count = batch_size.unwrap_or(40).clamp(10, 100);
+    tokio::task::spawn_blocking(move || {
+        imap_client::load_older_folder_messages(
+            &db,
+            &secrets,
+            token.as_deref(),
+            &folder_id,
+            &remote_name,
+            &role,
+            count,
+        )
+    })
+    .await
+    .map_err(|e| format!("Load older messages task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn empty_folder(
+    state: State<'_, AppState>,
+    folder_id: String,
+) -> Result<usize, String> {
+    let folder = state.db.get_folder(&folder_id)?;
+    let secrets = state.db.get_account_secrets(&folder.account_id)?;
+    let deleted = state.db.empty_folder(&folder_id)?;
+
+    if secrets.account.auth_type != "demo" {
+        let token = if secrets.account.auth_type == "oauth2" {
+            oauth::ensure_valid_access_token(&state.db, &secrets)
+                .await
+                .ok()
+        } else {
+            None
+        };
+        let remote_name = folder.remote_name.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            imap_client::empty_remote_folder(&secrets, token.as_deref(), &remote_name)
+        })
+        .await;
+    }
+
+    Ok(deleted)
+}
+
+#[tauri::command]
+pub async fn create_folder(
+    state: State<'_, AppState>,
+    account_id: String,
+    name: String,
+) -> Result<Folder, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Folder name cannot be empty.".to_string());
+    }
+    if trimmed.len() > 80 {
+        return Err("Folder name is too long.".to_string());
+    }
+    let secrets = state.db.get_account_secrets(&account_id)?;
+    if secrets.account.auth_type != "demo" {
+        let token = if secrets.account.auth_type == "oauth2" {
+            Some(oauth::ensure_valid_access_token(&state.db, &secrets).await?)
+        } else {
+            None
+        };
+        let folder_name = trimmed.to_string();
+        tokio::task::spawn_blocking(move || {
+            imap_client::create_remote_folder(&secrets, token.as_deref(), &folder_name)
+        })
+        .await
+        .map_err(|e| format!("Create folder task failed: {e}"))??;
+    }
+
+    let folder_id = state
+        .db
+        .upsert_folder(&account_id, trimmed, trimmed, "custom", 20)?;
+    state.db.get_folder(&folder_id)
+}
+
+#[tauri::command]
+pub fn snooze_message(
+    state: State<'_, AppState>,
+    message_id: String,
+    until_iso: Option<String>,
+) -> Result<(), String> {
+    state.db.snooze_message(&message_id, until_iso.as_deref())
+}
+
+#[tauri::command]
+pub fn wake_due_snoozed_messages(
+    state: State<'_, AppState>,
+) -> Result<Vec<MessageSummary>, String> {
+    state.db.wake_due_snoozed_messages()
+}
+
+#[tauri::command]
+pub async fn sync_google_calendar(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<usize, String> {
+    let secrets = state.db.get_account_secrets(&account_id)?;
+    if secrets.account.provider != "google" || secrets.account.auth_type != "oauth2" {
+        return Err("Google Calendar sync requires a Google OAuth account.".to_string());
+    }
+    let token = oauth::ensure_valid_access_token(&state.db, &secrets).await?;
+    let time_min = (Utc::now() - Duration::days(30)).to_rfc3339();
+    let url = format!(
+        "https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=100&timeMin={}",
+        url::form_urlencoded::byte_serialize(time_min.as_bytes()).collect::<String>()
+    );
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let resp = client
+        .get(&url)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|e| format!("Google Calendar request failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if status.as_u16() == 401 || status.as_u16() == 403 {
+            return Err(
+                "Google Calendar access was denied (403). Enable the Google Calendar API in Google Cloud Console, then remove and re-add your Gmail account to grant Calendar permission."
+                    .to_string(),
+            );
+        }
+        return Err(format!("Google Calendar API error ({status}): {body}"));
+    }
+
+    let json: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed parsing Google Calendar JSON: {e}"))?;
+
+    let mut count = 0usize;
+    if let Some(items) = json.get("items").and_then(|v| v.as_array()) {
+        for item in items {
+            if item.get("status").and_then(|s| s.as_str()) == Some("cancelled") {
+                continue;
+            }
+            let Some(raw_id) = item.get("id").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let title = item
+                .get("summary")
+                .and_then(|v| v.as_str())
+                .unwrap_or("(No title)")
+                .to_string();
+            let description = item
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let location = item
+                .get("location")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+
+            let start_obj = item.get("start");
+            let end_obj = item.get("end");
+            let (start_iso, all_day) =
+                if let Some(dt) = start_obj.and_then(|s| s.get("dateTime")).and_then(|v| v.as_str()) {
+                    (dt.to_string(), false)
+                } else if let Some(d) = start_obj.and_then(|s| s.get("date")).and_then(|v| v.as_str()) {
+                    (format!("{d}T00:00:00"), true)
+                } else {
+                    continue;
+                };
+            let end_iso =
+                if let Some(dt) = end_obj.and_then(|s| s.get("dateTime")).and_then(|v| v.as_str()) {
+                    dt.to_string()
+                } else if let Some(d) = end_obj.and_then(|s| s.get("date")).and_then(|v| v.as_str()) {
+                    format!("{d}T23:59:00")
+                } else {
+                    start_iso.clone()
+                };
+
+            let attendees: Vec<String> = item
+                .get("attendees")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|a| a.get("email").and_then(|e| e.as_str()).map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let input = SaveCalendarEventInput {
+                id: Some(format!("gcal-{account_id}-{raw_id}")),
+                account_id: account_id.clone(),
+                title,
+                description,
+                location,
+                start_iso,
+                end_iso,
+                all_day,
+                color: secrets.account.color.clone(),
+                attendees,
+            };
+            state.db.save_calendar_event(&input)?;
+            count += 1;
+        }
+    }
+
+    Ok(count)
+}
+
+#[tauri::command]
+pub async fn sync_google_contacts(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<usize, String> {
+    let secrets = state.db.get_account_secrets(&account_id)?;
+    if secrets.account.provider != "google" || secrets.account.auth_type != "oauth2" {
+        return Err("Google Contacts sync requires a Google OAuth account.".to_string());
+    }
+    let token = oauth::ensure_valid_access_token(&state.db, &secrets).await?;
+    let url = "https://people.googleapis.com/v1/people/me/connections?personFields=names,emailAddresses,phoneNumbers,organizations&pageSize=200";
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let resp = client
+        .get(url)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|e| format!("Google Contacts request failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if status.as_u16() == 401 || status.as_u16() == 403 {
+            return Err(
+                "Google Contacts access was denied (403). Enable the Google People API in Google Cloud Console, then remove and re-add your Gmail account to grant Contacts permission."
+                    .to_string(),
+            );
+        }
+        return Err(format!("Google Contacts API error ({status}): {body}"));
+    }
+
+    let json: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed parsing Google Contacts JSON: {e}"))?;
+
+    let palette = ["#0F6CBD", "#D13438", "#107C10", "#8764B8", "#CA5010", "#038387"];
+    let mut count = 0usize;
+    if let Some(connections) = json.get("connections").and_then(|v| v.as_array()) {
+        for person in connections {
+            let resource_name = person
+                .get("resourceName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let email = person
+                .get("emailAddresses")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first())
+                .and_then(|e| e.get("value"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let display_name = person
+                .get("names")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first())
+                .and_then(|n| n.get("displayName"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if display_name.is_empty() && email.is_empty() {
+                continue;
+            }
+            let phone = person
+                .get("phoneNumbers")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first())
+                .and_then(|p| p.get("value"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let org = person
+                .get("organizations")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first());
+            let company = org
+                .and_then(|o| o.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let job_title = org
+                .and_then(|o| o.get("title"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+
+            let safe_res = resource_name.replace('/', "_");
+            let color = palette[count % palette.len()].to_string();
+            let input = SaveContactInput {
+                id: if safe_res.is_empty() {
+                    None
+                } else {
+                    Some(format!("gcontact-{account_id}-{safe_res}"))
+                },
+                display_name: if display_name.is_empty() {
+                    email.clone()
+                } else {
+                    display_name
+                },
+                email,
+                phone,
+                company,
+                job_title,
+                notes: "Synced from Google Contacts".to_string(),
+                avatar_color: Some(color),
+                is_favorite: false,
+            };
+            state.db.save_contact(&input)?;
+            count += 1;
+        }
+    }
+
+    Ok(count)
+}
+
+fn parse_semver_tuple(v: &str) -> (u32, u32, u32) {
+    let cleaned = v.trim().trim_start_matches('v').trim_start_matches('V');
+    let core = cleaned.split('-').next().unwrap_or(cleaned);
+    let mut parts = core.split('.');
+    let major = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    (major, minor, patch)
+}
+
+#[tauri::command]
+pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .user_agent("Horizon-Mail")
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let resp = client
+        .get("https://api.github.com/repos/jml4004/Horizon-Mail/releases/latest")
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach GitHub Releases: {e}"))?;
+
+    if resp.status().as_u16() == 404 {
+        return Ok(UpdateCheckResult {
+            current_version: current.clone(),
+            latest_version: current,
+            has_update: false,
+            release_url: "https://github.com/jml4004/Horizon-Mail/releases".to_string(),
+            release_notes: "No published GitHub releases found yet.".to_string(),
+        });
+    }
+    if !resp.status().is_success() {
+        return Err(format!("GitHub API returned status {}", resp.status()));
+    }
+
+    let json: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid GitHub release payload: {e}"))?;
+
+    let tag = json
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&current);
+    let latest_version = tag.trim_start_matches('v').trim_start_matches('V').to_string();
+    let release_url = json
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("https://github.com/jml4004/Horizon-Mail/releases")
+        .to_string();
+    let release_notes = json
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .chars()
+        .take(500)
+        .collect();
+
+    let has_update = parse_semver_tuple(&latest_version) > parse_semver_tuple(&current);
+    Ok(UpdateCheckResult {
+        current_version: current,
+        latest_version,
+        has_update,
+        release_url,
+        release_notes,
+    })
 }

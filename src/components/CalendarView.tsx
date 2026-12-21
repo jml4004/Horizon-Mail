@@ -6,6 +6,7 @@ import {
   Clock,
   MapPin,
   Plus,
+  RefreshCw,
   Trash2,
   X,
 } from "lucide-react";
@@ -18,6 +19,8 @@ import type {
 interface CalendarViewProps {
   accounts: Account[];
   events: CalendarEvent[];
+  isSyncingGoogle?: boolean;
+  onSyncGoogleCalendar?: () => Promise<void>;
   onSaveEvent: (input: SaveCalendarEventInput) => Promise<void>;
   onDeleteEvent: (id: string) => Promise<void>;
 }
@@ -36,9 +39,14 @@ function dateKey(d: Date): string {
 export const CalendarView: React.FC<CalendarViewProps> = ({
   accounts,
   events,
+  isSyncingGoogle = false,
+  onSyncGoogleCalendar,
   onSaveEvent,
   onDeleteEvent,
 }) => {
+  const hasGoogleOAuth = accounts.some(
+    (a) => a.provider === "google" && a.authType === "oauth2"
+  );
   const [cursor, setCursor] = useState(() => new Date());
   const [editing, setEditing] = useState<SaveCalendarEventInput | null>(null);
   const [saving, setSaving] = useState(false);
@@ -123,10 +131,22 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   return (
     <div className="calendar-shell">
       <aside className="calendar-sidebar">
-        <button className="btn-primary" onClick={() => openNewEvent(todayStr)}>
-          <Plus size={15} />
-          New event
-        </button>
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <button className="btn-primary" onClick={() => openNewEvent(todayStr)}>
+            <Plus size={15} />
+            New event
+          </button>
+          {hasGoogleOAuth && onSyncGoogleCalendar && (
+            <button
+              className="btn-secondary"
+              disabled={isSyncingGoogle}
+              onClick={onSyncGoogleCalendar}
+            >
+              <RefreshCw size={14} className={isSyncingGoogle ? "spin" : ""} />
+              {isSyncingGoogle ? "Syncing Google..." : "Sync Google Calendar"}
+            </button>
+          )}
+        </div>
 
         <div>
           <div

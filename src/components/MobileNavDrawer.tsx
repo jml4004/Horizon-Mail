@@ -1,8 +1,10 @@
 import React from "react";
 import {
   Archive,
+  Clock,
   FileEdit,
   Folder as FolderIcon,
+  FolderPlus,
   Inbox,
   Layers,
   Moon,
@@ -17,7 +19,7 @@ import {
 } from "lucide-react";
 import type { Account, Folder } from "../types/mail";
 import { getInitials } from "../utils/format";
-import { UNIFIED_INBOX_ID } from "./FolderSidebar";
+import { SNOOZED_FOLDER_ID, UNIFIED_INBOX_ID } from "./FolderSidebar";
 
 interface MobileNavDrawerProps {
   open: boolean;
@@ -28,8 +30,10 @@ interface MobileNavDrawerProps {
   theme: string;
   onClose: () => void;
   onSelectUnifiedInbox: () => void;
+  onSelectSnoozed: () => void;
   onSelectAccount: (account: Account) => void;
   onSelectFolder: (folder: Folder) => void;
+  onRequestCreateFolder: (accountId: string) => void;
   onOpenAddAccount: () => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
@@ -63,8 +67,10 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
   theme,
   onClose,
   onSelectUnifiedInbox,
+  onSelectSnoozed,
   onSelectAccount,
   onSelectFolder,
+  onRequestCreateFolder,
   onOpenAddAccount,
   onOpenSettings,
   onToggleTheme,
@@ -196,6 +202,19 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
                   <span className="folder-badge">{totalInboxUnread}</span>
                 )}
               </button>
+              <button
+                key="mfav-snoozed"
+                className={`mobile-folder-item ${
+                  selectedFolderId === SNOOZED_FOLDER_ID ? "active" : ""
+                }`}
+                onClick={() => {
+                  onSelectSnoozed();
+                  onClose();
+                }}
+              >
+                <Clock size={18} />
+                <span className="folder-name">Snoozed</span>
+              </button>
               {favoriteFolders.map((folder) => (
                 <button
                   key={`mfav-${folder.id}`}
@@ -217,8 +236,24 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
             </div>
 
             <div className="mobile-drawer-section">
-              <div className="mobile-drawer-section-label">
+              <div
+                className="mobile-drawer-section-label"
+                style={{ justifyContent: "space-between" }}
+              >
                 <span>Folders</span>
+                {currentAcc && (
+                  <button
+                    className="folder-new-btn"
+                    title="New folder"
+                    aria-label="New folder"
+                    onClick={() => {
+                      onClose();
+                      onRequestCreateFolder(currentAcc.id);
+                    }}
+                  >
+                    <FolderPlus size={15} />
+                  </button>
+                )}
               </div>
               {accountFolders.map((folder) => (
                 <button

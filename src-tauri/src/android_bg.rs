@@ -47,6 +47,21 @@ pub fn sync_new_mail_json(data_dir: &Path) -> String {
     };
 
     let mut arrived = Vec::new();
+    if let Ok(woken) = db.wake_due_snoozed_messages() {
+        for m in woken {
+            arrived.push((
+                m.date_iso,
+                BgNotificationItem {
+                    id: m.id,
+                    folder_id: m.folder_id,
+                    from_name: format!("Snoozed: {}", m.from_name),
+                    from_email: m.from_email,
+                    subject: m.subject,
+                    snippet: m.snippet,
+                },
+            ));
+        }
+    }
     for acc in accounts {
         if acc.auth_type == "demo" {
             continue;

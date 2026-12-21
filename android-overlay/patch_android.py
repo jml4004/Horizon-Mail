@@ -60,15 +60,22 @@ if "NotificationActionReceiver" not in txt:
 
 manifest.write_text(txt)
 
-# 3. Add AndroidX WorkManager dependency to app/build.gradle.kts
+# 3. Add AndroidX WorkManager & Biometric dependencies to app/build.gradle.kts
 gradle = ANDROID_APP_DIR / "build.gradle.kts"
 gtxt = gradle.read_text()
-wm_dep = '    implementation("androidx.work:work-runtime-ktx:2.9.1")'
-if "work-runtime-ktx" not in gtxt:
-    gtxt = gtxt.replace("dependencies {", "dependencies {\n" + wm_dep, 1)
+deps_to_add = [
+    ("work-runtime-ktx", '    implementation("androidx.work:work-runtime-ktx:2.9.1")'),
+    ("androidx.biometric", '    implementation("androidx.biometric:biometric:1.1.0")'),
+]
+changed = False
+for marker, dep_line in deps_to_add:
+    if marker not in gtxt:
+        gtxt = gtxt.replace("dependencies {", "dependencies {\n" + dep_line, 1)
+        changed = True
+if changed:
     gradle.write_text(gtxt)
 
-# 4. Add ProGuard/R8 keep rules so release optimization never strips WorkManager / JNI classes
+# 4. Add ProGuard/R8 keep rules so release optimization never strips WorkManager / Biometric / JNI classes
 proguard = ANDROID_APP_DIR / "horizon-mail-proguard.pro"
 proguard.write_text(
     """-keep class com.horizonmail.desktop.MainActivity { *; }
@@ -76,10 +83,11 @@ proguard.write_text(
 -keep class com.horizonmail.desktop.NotificationActionReceiver { *; }
 -keep class com.horizonmail.desktop.BootReceiver { *; }
 -keep class androidx.work.** { *; }
+-keep class androidx.biometric.** { *; }
 -keepclasseswithmembernames class * {
     native <methods>;
 }
 """
 )
 
-print("Android project patched cleanly (Manifest + WorkManager + ProGuard rules).")
+print("Android project patched cleanly (Manifest + WorkManager + Biometric + ProGuard rules).")

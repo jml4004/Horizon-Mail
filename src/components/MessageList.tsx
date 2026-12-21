@@ -1,8 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  Archive,
   ArrowDown,
   Check,
+  Clock,
   Flag,
+  History,
   MailCheck,
   MailOpen,
   Paperclip,
@@ -10,7 +13,7 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
-import type { Folder, MessageSummary } from "../types/mail";
+import type { Folder, MessageSummary, SwipeAction } from "../types/mail";
 import { colorForString, formatShortDate, getInitials } from "../utils/format";
 
 export type InboxTab = "focused" | "other" | "all";
@@ -26,8 +29,16 @@ interface MessageListProps {
   isMobile?: boolean;
   mobileFilterOpen?: boolean;
   isUnified?: boolean;
+  conversationView?: boolean;
   accountColors?: Record<string, string>;
   isSyncing?: boolean;
+  swipeLeftAction?: SwipeAction | string;
+  swipeRightAction?: SwipeAction | string;
+  canEmptyFolder?: boolean;
+  canLoadOlder?: boolean;
+  isLoadingOlder?: boolean;
+  onEmptyFolder?: () => void;
+  onLoadOlder?: () => void;
   onPullToRefresh?: () => Promise<void> | void;
   onTabChange: (tab: InboxTab) => void;
   onFilterChange: (filter: "all" | "unread" | "flagged" | "attachments") => void;
@@ -37,6 +48,7 @@ interface MessageListProps {
   onQuickToggleRead: (msg: MessageSummary) => void;
   onQuickToggleFlag: (msg: MessageSummary) => void;
   onQuickTogglePin: (msg: MessageSummary) => void;
+  onQuickArchive?: (msg: MessageSummary) => void;
   onQuickDelete: (msg: MessageSummary) => void;
 }
 
@@ -56,8 +68,16 @@ export const MessageList: React.FC<MessageListProps> = ({
   isMobile = false,
   mobileFilterOpen = false,
   isUnified = false,
+  conversationView = true,
   accountColors = {},
   isSyncing = false,
+  swipeLeftAction = "delete",
+  swipeRightAction = "toggle_read",
+  canEmptyFolder = false,
+  canLoadOlder = false,
+  isLoadingOlder = false,
+  onEmptyFolder,
+  onLoadOlder,
   onPullToRefresh,
   onTabChange,
   onFilterChange,
@@ -67,6 +87,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   onQuickToggleRead,
   onQuickToggleFlag,
   onQuickTogglePin,
+  onQuickArchive,
   onQuickDelete,
 }) => {
   const showFocusedTabs = folder?.role === "inbox" && !searchQuery.trim();
@@ -221,14 +242,50 @@ export const MessageList: React.FC<MessageListProps> = ({
     if (!isMobile || !start || start.id !== msg.id) return;
 
     if (!isSelectionMode && !longPressTriggeredRef.current && start.locked === "h") {
-      if (swipeDx <= -SWIPE_THRESHOLD) {
-        onQuickDelete(msg);
-      } else if (swipeDx >= SWIPE_THRESHOLD) {
-        onQuickToggleRead(msg);
+      const dispatchSwipe = (action: string) => {
+        if (action === "delete") onQuickDelete(msg);
+        else if (action === "archive") onQuickArchive?.(msg);
+        else if (action === "toggle_read") onQuickToggleRead(msg);
+        else if (action === "flag") onQuickToggleFlag(msg);
+      };
+      if (swipeDx <= -SWIPE_THRESHOLD && swipeLeftAction !== "none") {
+        dispatchSwipe(swipeLeftAction);
+      } else if (swipeDx >= SWIPE_THRESHOLD && swipeRightAction !== "none") {
+        dispatchSwipe(swipeRightAction);
       }
     }
     setSwipingId(null);
     setSwipeDx(0);
+  };
+
+  const renderSwipeVisual = (action: string, msg: MessageSummary) => {
+    switch (action) {
+      case "archive":
+        return {
+          bg: "#107C10",
+          label: "Archive",
+          icon: <Archive size={18} />,
+        };
+      case "flag":
+        return {
+          bg: "#CA5010",
+          label: msg.isFlagged ? "Unflag" : "Flag",
+          icon: <Flag size={18} />,
+        };
+      case "toggle_read":
+        return {
+          bg: "var(--brand)",
+          label: msg.isRead ? "Unread" : "Read",
+          icon: msg.isRead ? <MailOpen size={18} /> : <MailCheck size={18} />,
+        };
+      case "delete":
+      default:
+        return {
+          bg: "var(--danger)",
+          label: "Delete",
+          icon: <Trash2 size={18} />,
+        };
+    }
   };
 
   const handleTouchCancel = () => {
@@ -356,6 +413,24 @@ export const MessageList: React.FC<MessageListProps> = ({
         </div>
       )}
 
+      {canEmptyFolder && messages.length > 0 && onEmptyFolder && (
+        <div className="empty-folder-banner">
+          <span>
+            {folder?.role === "junk"
+              ? "Messages in Junk Email can be cleared at once."
+              : "Items in Deleted Items can be permanently removed."}
+          </span>
+          <button
+            className="btn-secondary"
+            style={{ height: 26, fontSize: 12, color: "var(--danger)" }}
+            onClick={onEmptyFolder}
+          >
+            <Trash2 size={12} />
+            Empty {folder?.name || "folder"}
+          </button>
+        </div>
+      )}
+
       <div
         ref={scrollRef}
         className="message-list-scroll"
@@ -381,22 +456,36 @@ export const MessageList: React.FC<MessageListProps> = ({
             const isBulkSelected = selectedIds.includes(msg.id);
             const isSwiping = swipingId === msg.id;
             const dx = isSwiping ? swipeDx : 0;
-            const swipeDir = dx > 12 ? "right" : dx < -12 ? "left" : null;
+            const swipeDir =
+              dx > 12 && swipeRightAction !== "none"
+                ? "right"
+                : dx < -12 && swipeLeftAction !== "none"
+                ? "left"
+                : null;
+            const swipeVisual = swipeDir
+              ? renderSwipeVisual(
+                  swipeDir === "right" ? swipeRightAction : swipeLeftAction,
+                  msg
+                )
+              : null;
             const accColor = accountColors[msg.accountId];
 
             return (
               <div key={msg.id} className="message-row-swipe-shell">
-                {isMobile && swipeDir && (
-                  <div className={`swipe-bg swipe-bg-${swipeDir}`}>
+                {isMobile && swipeDir && swipeVisual && (
+                  <div
+                    className={`swipe-bg swipe-bg-${swipeDir}`}
+                    style={{ background: swipeVisual.bg }}
+                  >
                     {swipeDir === "right" ? (
                       <>
-                        {msg.isRead ? <MailOpen size={18} /> : <MailCheck size={18} />}
-                        <span>{msg.isRead ? "Unread" : "Read"}</span>
+                        {swipeVisual.icon}
+                        <span>{swipeVisual.label}</span>
                       </>
                     ) : (
                       <>
-                        <span>Delete</span>
-                        <Trash2 size={18} />
+                        <span>{swipeVisual.label}</span>
+                        {swipeVisual.icon}
                       </>
                     )}
                   </div>
@@ -477,6 +566,17 @@ export const MessageList: React.FC<MessageListProps> = ({
                     <div className="message-subject-line">
                       <span className="message-subject">{msg.subject}</span>
                       <span className="message-meta-icons">
+                        {conversationView && (msg.threadCount ?? 1) > 1 && (
+                          <span className="thread-count-pill" title={`${msg.threadCount} messages in thread`}>
+                            {msg.threadCount}
+                          </span>
+                        )}
+                        {msg.snoozedUntil && (
+                          <span className="snooze-pill" title={`Snoozed until ${formatShortDate(msg.snoozedUntil)}`}>
+                            <Clock size={10} />
+                            {formatShortDate(msg.snoozedUntil)}
+                          </span>
+                        )}
                         {msg.hasAttachments && <Paperclip size={12} />}
                         {msg.isPinned && <Pin size={12} color="var(--brand)" />}
                         {msg.isFlagged && <Flag size={12} color="var(--flag)" />}
@@ -534,6 +634,19 @@ export const MessageList: React.FC<MessageListProps> = ({
               </div>
             );
           })
+        )}
+
+        {canLoadOlder && onLoadOlder && !searchQuery.trim() && (
+          <div className="load-older-wrap">
+            <button
+              className="btn-secondary"
+              disabled={isLoadingOlder}
+              onClick={onLoadOlder}
+            >
+              <History size={14} className={isLoadingOlder ? "spin" : ""} />
+              {isLoadingOlder ? "Loading older emails..." : "Load older emails"}
+            </button>
+          </div>
         )}
       </div>
     </section>

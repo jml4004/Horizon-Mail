@@ -3,8 +3,10 @@ import {
   Archive,
   ChevronDown,
   ChevronRight,
+  Clock,
   FileEdit,
   Folder as FolderIcon,
+  FolderPlus,
   Inbox,
   Layers,
   Plus,
@@ -16,6 +18,7 @@ import {
 import type { Account, Folder } from "../types/mail";
 
 export const UNIFIED_INBOX_ID = "unified-inbox";
+export const SNOOZED_FOLDER_ID = "snoozed";
 
 interface FolderSidebarProps {
   accounts: Account[];
@@ -23,6 +26,8 @@ interface FolderSidebarProps {
   selectedFolderId: string;
   onSelectFolder: (folder: Folder) => void;
   onSelectUnifiedInbox: () => void;
+  onSelectSnoozed: () => void;
+  onRequestCreateFolder: (accountId: string) => void;
   onOpenAddAccount: () => void;
 }
 
@@ -51,6 +56,8 @@ export const FolderSidebar: React.FC<FolderSidebarProps> = ({
   selectedFolderId,
   onSelectFolder,
   onSelectUnifiedInbox,
+  onSelectSnoozed,
+  onRequestCreateFolder,
   onOpenAddAccount,
 }) => {
   const [favoritesOpen, setFavoritesOpen] = useState(true);
@@ -102,6 +109,16 @@ export const FolderSidebar: React.FC<FolderSidebarProps> = ({
                     <span className="folder-badge">{totalInboxUnread}</span>
                   )}
                 </button>
+                <button
+                  key="fav-snoozed"
+                  className={`folder-item ${
+                    selectedFolderId === SNOOZED_FOLDER_ID ? "active" : ""
+                  }`}
+                  onClick={onSelectSnoozed}
+                >
+                  <Clock size={15} />
+                  <span className="folder-name">Snoozed</span>
+                </button>
                 {favoriteFolders.map((folder) => (
                   <button
                     key={`fav-${folder.id}`}
@@ -130,7 +147,7 @@ export const FolderSidebar: React.FC<FolderSidebarProps> = ({
                 onClick={() => toggleAccount(account.id)}
                 title={account.email}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flex: 1 }}>
                   {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
                   <span
                     className="account-dot"
@@ -146,6 +163,17 @@ export const FolderSidebar: React.FC<FolderSidebarProps> = ({
                     {account.email}
                   </span>
                 </div>
+                <button
+                  className="folder-new-btn"
+                  title="New folder"
+                  aria-label={`Create folder in ${account.email}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRequestCreateFolder(account.id);
+                  }}
+                >
+                  <FolderPlus size={13} />
+                </button>
               </div>
               {!isCollapsed &&
                 accountFolders.map((folder) => (

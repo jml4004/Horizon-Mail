@@ -1,6 +1,19 @@
 import React, { useState } from "react";
-import { Bell, Check, Copy, KeyRound, Plus, Trash2, X } from "lucide-react";
-import type { Account, AppSettings } from "../types/mail";
+import {
+  Bell,
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  Fingerprint,
+  KeyRound,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Trash2,
+  X,
+} from "lucide-react";
+import type { Account, AppSettings, UpdateCheckResult } from "../types/mail";
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -8,9 +21,12 @@ interface SettingsModalProps {
   initialTab?: "general" | "oauth" | "accounts";
   onClose: () => void;
   onSaveSettings: (s: AppSettings) => Promise<void>;
+  onSaveAccountSignature: (accountId: string, signatureHtml: string) => Promise<void>;
   onDeleteAccount: (accountId: string) => Promise<void>;
   onOpenAddAccount: () => void;
   onSendTestNotification: () => Promise<void>;
+  onCheckForUpdates: () => Promise<UpdateCheckResult>;
+  onOpenExternalUrl: (url: string) => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -19,14 +35,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   initialTab = "general",
   onClose,
   onSaveSettings,
+  onSaveAccountSignature,
   onDeleteAccount,
   onOpenAddAccount,
   onSendTestNotification,
+  onCheckForUpdates,
+  onOpenExternalUrl,
 }) => {
   const [tab, setTab] = useState<"general" | "oauth" | "accounts">(initialTab);
   const [draft, setDraft] = useState<AppSettings>({ ...settings });
   const [copied, setCopied] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [editingSigAccountId, setEditingSigAccountId] = useState<string | null>(null);
+  const [sigDrafts, setSigDrafts] = useState<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    for (const a of accounts) {
+      map[a.id] = a.signatureHtml || "";
+    }
+    return map;
+  });
+  const [savingSigId, setSavingSigId] = useState<string | null>(null);
+
+  const handleCheckUpdates = async () => {
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      const res = await onCheckForUpdates();
+      setUpdateResult(res);
+    } catch (err) {
+      setUpdateError(String(err));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   const handleCopyRedirect = () => {
     navigator.clipboard?.writeText(draft.oauthRedirectUri);
@@ -181,14 +225,136 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 Block external images by default (prevents tracking pixels)
               </label>
 
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+                <input
+                  type="checkbox"
+                  checked={draft.conversationView}
+                  onChange={(e) =>
+                    setDraft({ ...draft, conversationView: e.target.checked })
+                  }
+                />
+                Group messages into conversations (thread view)
+              </label>
+
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+                <input
+                  type="checkbox"
+                  checked={draft.biometricLockEnabled}
+                  onChange={(e) =>
+                    setDraft({ ...draft, biometricLockEnabled: e.target.checked })
+                  }
+                />
+                <Fingerprint size={15} color="var(--brand)" />
+                Require Fingerprint / Face unlock when opening on Android
+              </label>
+
+              <div className="form-grid-2">
+                <div className="form-row">
+                  <label className="form-label">Mobile Swipe Left Action</label>
+                  <select
+                    className="form-select"
+                    value={draft.swipeLeftAction}
+                    onChange={(e) =>
+                      setDraft({ ...draft, swipeLeftAction: e.target.value })
+                    }
+                  >
+                    <option value="delete">Delete</option>
+                    <option value="archive">Archive</option>
+                    <option value="toggle_read">Mark Read / Unread</option>
+                    <option value="flag">Flag / Unflag</option>
+                    <option value="none">None (Disabled)</option>
+                  </select>
+                </div>
+
+                <div className="form-row">
+                  <label className="form-label">Mobile Swipe Right Action</label>
+                  <select
+                    className="form-select"
+                    value={draft.swipeRightAction}
+                    onChange={(e) =>
+                      setDraft({ ...draft, swipeRightAction: e.target.value })
+                    }
+                  >
+                    <option value="toggle_read">Mark Read / Unread</option>
+                    <option value="archive">Archive</option>
+                    <option value="delete">Delete</option>
+                    <option value="flag">Flag / Unflag</option>
+                    <option value="none">None (Disabled)</option>
+                  </select>
+                </div>
+              </div>
+
               <div className="form-row">
-                <label className="form-label">Email Signature (HTML)</label>
+                <label className="form-label">Default Email Signature (HTML)</label>
                 <textarea
                   className="form-textarea"
-                  rows={4}
+                  rows={3}
                   value={draft.signatureHtml}
                   onChange={(e) => setDraft({ ...draft, signatureHtml: e.target.value })}
                 />
+              </div>
+
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                  flexWrap: "wrap",
+                  padding: "10px 12px",
+                  border: "1px solid var(--border-subtle)",
+                  borderRadius: "var(--radius-md)",
+                  background: "var(--bg-subtle)",
+                }}
+              >
+                <div style={{ fontSize: 12.5 }}>
+                  <div style={{ fontWeight: 600 }}>App Updates (GitHub Releases)</div>
+                  <div style={{ color: "var(--fg-secondary)", marginTop: 2 }}>
+                    {updateError ? (
+                      <span style={{ color: "var(--danger)" }}>{updateError}</span>
+                    ) : updateResult ? (
+                      updateResult.hasUpdate ? (
+                        <span style={{ color: "var(--brand)", fontWeight: 600 }}>
+                          Update available: v{updateResult.latestVersion} (installed: v
+                          {updateResult.currentVersion})
+                        </span>
+                      ) : (
+                        <span>
+                          You&apos;re up to date (v{updateResult.currentVersion}).
+                        </span>
+                      )
+                    ) : (
+                      "Check GitHub for newer Desktop & Android releases."
+                    )}
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 6 }}>
+                  {updateResult?.hasUpdate && (
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      style={{ height: 28, fontSize: 12 }}
+                      onClick={() => onOpenExternalUrl(updateResult.releaseUrl)}
+                    >
+                      <ExternalLink size={13} />
+                      Download
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ height: 28, fontSize: 12 }}
+                    disabled={checkingUpdate}
+                    onClick={handleCheckUpdates}
+                  >
+                    {checkingUpdate ? (
+                      <RefreshCw size={13} className="spin" />
+                    ) : (
+                      <Download size={13} />
+                    )}
+                    {checkingUpdate ? "Checking..." : "Check for updates"}
+                  </button>
+                </div>
               </div>
             </>
           )}
@@ -332,41 +498,116 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               </div>
 
-              {accounts.map((acc) => (
-                <div
-                  key={acc.id}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    padding: 12,
-                    border: "1px solid var(--border-subtle)",
-                    borderRadius: "var(--radius-md)",
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <span
-                      className="account-dot"
-                      style={{ width: 10, height: 10, background: acc.color }}
-                    />
-                    <div>
-                      <div style={{ fontWeight: 600 }}>{acc.displayName}</div>
-                      <div style={{ fontSize: 12, color: "var(--fg-secondary)" }}>
-                        {acc.email} · {acc.provider.toUpperCase()} ({acc.authType})
+              {accounts.map((acc) => {
+                const isEditingSig = editingSigAccountId === acc.id;
+                return (
+                  <div
+                    key={acc.id}
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 10,
+                      padding: 12,
+                      border: "1px solid var(--border-subtle)",
+                      borderRadius: "var(--radius-md)",
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                        <span
+                          className="account-dot"
+                          style={{ width: 10, height: 10, background: acc.color }}
+                        />
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 600 }}>{acc.displayName}</div>
+                          <div style={{ fontSize: 12, color: "var(--fg-secondary)" }}>
+                            {acc.email} · {acc.provider.toUpperCase()} ({acc.authType})
+                          </div>
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          style={{ height: 26, fontSize: 12 }}
+                          onClick={() =>
+                            setEditingSigAccountId(isEditingSig ? null : acc.id)
+                          }
+                        >
+                          <Pencil size={12} />
+                          Signature
+                        </button>
+                        {accounts.length > 1 && (
+                          <button
+                            className="ribbon-btn"
+                            onClick={() => onDeleteAccount(acc.id)}
+                            title="Remove account"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        )}
                       </div>
                     </div>
+
+                    {isEditingSig && (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                        <label className="form-label">
+                          Per-account signature HTML (leave empty to use global default)
+                        </label>
+                        <textarea
+                          className="form-textarea"
+                          rows={3}
+                          value={sigDrafts[acc.id] ?? acc.signatureHtml ?? ""}
+                          onChange={(e) =>
+                            setSigDrafts((prev) => ({
+                              ...prev,
+                              [acc.id]: e.target.value,
+                            }))
+                          }
+                          placeholder="<p>Best regards,<br/>Your Name</p>"
+                        />
+                        <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            style={{ height: 28, fontSize: 12 }}
+                            onClick={() => setEditingSigAccountId(null)}
+                          >
+                            Close
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            style={{ height: 28, fontSize: 12 }}
+                            disabled={savingSigId === acc.id}
+                            onClick={async () => {
+                              setSavingSigId(acc.id);
+                              try {
+                                await onSaveAccountSignature(
+                                  acc.id,
+                                  sigDrafts[acc.id] ?? ""
+                                );
+                                setEditingSigAccountId(null);
+                              } finally {
+                                setSavingSigId(null);
+                              }
+                            }}
+                          >
+                            {savingSigId === acc.id ? "Saving..." : "Save signature"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                  {accounts.length > 1 && (
-                    <button
-                      className="ribbon-btn"
-                      onClick={() => onDeleteAccount(acc.id)}
-                      title="Remove account"
-                    >
-                      <Trash2 size={15} />
-                    </button>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

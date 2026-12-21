@@ -14,6 +14,7 @@ import type {
   SaveContactInput,
   StartOAuthInput,
   SyncResult,
+  UpdateCheckResult,
 } from "../types/mail";
 
 const now = Date.now();
@@ -28,6 +29,10 @@ let settingsStore: AppSettings = {
     '<p style="color:#605E5C;font-size:13px;">Best regards,<br/><strong>Alex Rivera</strong><br/>Sent from Horizon Mail</p>',
   autoSyncMinutes: 5,
   notificationsEnabled: true,
+  conversationView: true,
+  swipeLeftAction: "delete",
+  swipeRightAction: "toggle_read",
+  biometricLockEnabled: false,
   microsoftClientId: "",
   microsoftTenantId: "common",
   googleClientId: "",
@@ -51,6 +56,7 @@ let accountsStore: Account[] = [
     color: "#0F6CBD",
     isDefault: true,
     lastSyncedAt: new Date().toISOString(),
+    signatureHtml: "",
   },
 ];
 
@@ -246,6 +252,10 @@ export const browserFallbackApi = {
     accountsStore = accountsStore.filter((a) => a.id !== accountId);
     messagesStore = messagesStore.filter((m) => m.detail.summary.accountId !== accountId);
   },
+  updateAccountSignature: async (accountId: string, signatureHtml: string) => {
+    const acc = accountsStore.find((a) => a.id === accountId);
+    if (acc) acc.signatureHtml = signatureHtml;
+  },
   syncAccount: async (accountId: string): Promise<SyncResult> => ({
     accountId,
     newMessages: 0,
@@ -262,7 +272,10 @@ export const browserFallbackApi = {
     for (const acc of accs) {
       for (const fd of folderDefs) {
         const msgs = messagesStore.filter(
-          (m) => m.detail.summary.accountId === acc.id && m.detail.summary.folderId === fd.id
+          (m) =>
+            m.detail.summary.accountId === acc.id &&
+            m.detail.summary.folderId === fd.id &&
+            !m.detail.summary.snoozedUntil
         );
         out.push({
           ...fd,
@@ -274,6 +287,18 @@ export const browserFallbackApi = {
     }
     return out;
   },
+  createFolder: async (accountId: string, name: string): Promise<Folder> => {
+    const id = nextId("f");
+    const fd = { id, name, remoteName: name, role: "custom", sortOrder: 20 };
+    folderDefs.push(fd);
+    return { ...fd, accountId, unreadCount: 0, totalCount: 0 };
+  },
+  emptyFolder: async (folderId: string): Promise<number> => {
+    const before = messagesStore.length;
+    messagesStore = messagesStore.filter((m) => m.detail.summary.folderId !== folderId);
+    return before - messagesStore.length;
+  },
+  loadOlderMessages: async (_folderId: string, _batchSize?: number): Promise<number> => 0,
 
   listMessages: async (filter: MessageFilter): Promise<MessageSummary[]> => {
     const q = (filter.query || "").trim().toLowerCase();
@@ -284,9 +309,11 @@ export const browserFallbackApi = {
           const hay = `${s.subject} ${s.fromName} ${s.fromEmail} ${s.snippet} ${m.detail.bodyText}`.toLowerCase();
           if (!hay.includes(q)) return false;
         } else {
-          if (filter.folderId === "unified-inbox") {
-            if (s.folderId !== "f-inbox") return false;
-          } else if (s.folderId !== filter.folderId) {
+          if (filter.folderId === "snoozed") {
+            if (!s.snoozedUntil) return false;
+          } else if (filter.folderId === "unified-inbox") {
+            if (s.folderId !== "f-inbox" || s.snoozedUntil) return false;
+          } else if (s.folderId !== filter.folderId || s.snoozedUntil) {
             return false;
           }
           if (filter.tab === "focused" && !s.isFocused) return false;
@@ -303,13 +330,31 @@ export const browserFallbackApi = {
         }
         return b.detail.summary.dateIso.localeCompare(a.detail.summary.dateIso);
       })
-      .map((m) => ({ ...m.detail.summary }));
+      .map((m) => ({
+        ...m.detail.summary,
+        threadCount: messagesStore.filter(
+          (x) =>
+            x.detail.summary.accountId === m.detail.summary.accountId &&
+            x.detail.summary.threadId === m.detail.summary.threadId
+        ).length,
+      }));
   },
 
   getMessageDetail: async (messageId: string): Promise<MessageDetail> => {
     const found = messagesStore.find((m) => m.detail.summary.id === messageId);
     if (!found) throw new Error("Message not found");
     return structuredClone(found.detail);
+  },
+
+  getThreadMessages: async (accountId: string, threadId: string): Promise<MessageDetail[]> => {
+    return messagesStore
+      .filter(
+        (m) =>
+          m.detail.summary.accountId === accountId &&
+          m.detail.summary.threadId === threadId
+      )
+      .sort((a, b) => a.detail.summary.dateIso.localeCompare(b.detail.summary.dateIso))
+      .map((m) => structuredClone(m.detail));
   },
 
   getAttachmentData: async (attachmentId: string): Promise<[string, string, string]> => {
@@ -353,6 +398,25 @@ export const browserFallbackApi = {
     }
     found.detail.summary.folderId = "f-trash";
     return false;
+  },
+
+  snoozeMessage: async (messageId: string, untilIso: string | null) => {
+    const found = messagesStore.find((m) => m.detail.summary.id === messageId);
+    if (found) found.detail.summary.snoozedUntil = untilIso;
+  },
+
+  wakeDueSnoozedMessages: async (): Promise<MessageSummary[]> => {
+    const nowIso = new Date().toISOString();
+    const woken: MessageSummary[] = [];
+    for (const m of messagesStore) {
+      if (m.detail.summary.snoozedUntil && m.detail.summary.snoozedUntil <= nowIso) {
+        m.detail.summary.snoozedUntil = null;
+        m.detail.summary.isRead = false;
+        m.detail.summary.dateIso = nowIso;
+        woken.push({ ...m.detail.summary });
+      }
+    }
+    return woken;
   },
 
   sendEmail: async (input: ComposeEmailInput): Promise<string> => {
@@ -468,6 +532,7 @@ export const browserFallbackApi = {
   deleteCalendarEvent: async (eventId: string) => {
     calendarStore = calendarStore.filter((e) => e.id !== eventId);
   },
+  syncGoogleCalendar: async (_accountId: string): Promise<number> => 0,
 
   listContacts: async () => [...contactsStore],
   saveContact: async (input: SaveContactInput): Promise<Contact> => {
@@ -484,8 +549,16 @@ export const browserFallbackApi = {
   deleteContact: async (contactId: string) => {
     contactsStore = contactsStore.filter((c) => c.id !== contactId);
   },
+  syncGoogleContacts: async (_accountId: string): Promise<number> => 0,
 
   openExternalUrl: async (url: string) => {
     window.open(url, "_blank", "noopener,noreferrer");
   },
+  checkForUpdates: async (): Promise<UpdateCheckResult> => ({
+    currentVersion: "0.1.0",
+    latestVersion: "0.1.0",
+    hasUpdate: false,
+    releaseUrl: "https://github.com/jml4004/Horizon-Mail/releases",
+    releaseNotes: "Preview mode",
+  }),
 };

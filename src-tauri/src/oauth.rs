@@ -72,7 +72,7 @@ pub fn provider_config(provider: &str, tenant_id: Option<&str>) -> Result<OAuthP
         "google" => Ok(OAuthProviderConfig {
             auth_url: "https://accounts.google.com/o/oauth2/v2/auth".to_string(),
             token_url: "https://oauth2.googleapis.com/token".to_string(),
-            scopes: "openid email profile https://mail.google.com/",
+            scopes: "openid email profile https://mail.google.com/ https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/contacts.readonly",
             imap_host: "imap.gmail.com",
             imap_port: 993,
             smtp_host: "smtp.gmail.com",
@@ -352,6 +352,7 @@ where
             color: cfg.brand_color.to_string(),
             is_default: false,
             last_synced_at: None,
+            signature_html: String::new(),
         },
         password: None,
         access_token: Some(tokens.access_token),

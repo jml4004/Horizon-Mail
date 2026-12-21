@@ -212,6 +212,219 @@ fn build_snippet(body_text: &str, body_html: &str) -> String {
     compact.chars().take(160).collect()
 }
 
+fn extract_unsubscribe_url(parsed: &mail_parser::Message<'_>) -> Option<String> {
+    let raw = parsed.header_raw("List-Unsubscribe")?;
+    let mut http_candidate: Option<String> = None;
+    let mut mailto_candidate: Option<String> = None;
+    for part in raw.split(',') {
+        let cleaned = part
+            .trim()
+            .trim_start_matches('<')
+            .trim_end_matches('>')
+            .trim();
+        let lower = cleaned.to_lowercase();
+        if (lower.starts_with("https://") || lower.starts_with("http://"))
+            && http_candidate.is_none()
+        {
+            http_candidate = Some(cleaned.to_string());
+        } else if lower.starts_with("mailto:") && mailto_candidate.is_none() {
+            mailto_candidate = Some(cleaned.to_string());
+        }
+    }
+    http_candidate.or(mailto_candidate)
+}
+
+fn ingest_imap_fetch(
+    db: &Database,
+    account_id: &str,
+    folder_id: &str,
+    role: &str,
+    is_initial_sync: bool,
+    fetch: &imap::types::Fetch,
+) -> Option<(bool, Option<MessageSummary>)> {
+    let raw = fetch.body()?;
+    let uid = fetch.uid;
+    let flags = fetch.flags();
+    let is_read = flags.iter().any(|f| matches!(f, Flag::Seen));
+    let is_flagged = flags.iter().any(|f| matches!(f, Flag::Flagged));
+
+    let parsed = MessageParser::default().parse(raw)?;
+
+    let from_list = extract_addresses(parsed.from());
+    let (from_name, from_email) = from_list
+        .first()
+        .map(|a| (a.name.clone(), a.email.clone()))
+        .unwrap_or_else(|| ("Unknown Sender".to_string(), "unknown@invalid".to_string()));
+
+    let to = extract_addresses(parsed.to());
+    let cc = extract_addresses(parsed.cc());
+    let subject = parsed
+        .subject()
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "(No subject)".to_string());
+    let message_id = parsed.message_id().map(|s| s.to_string());
+    let thread_id = subject
+        .trim_start_matches("Re:")
+        .trim_start_matches("RE:")
+        .trim_start_matches("Fwd:")
+        .trim_start_matches("FWD:")
+        .trim()
+        .to_lowercase();
+
+    let body_text = parsed
+        .body_text(0)
+        .map(|c| c.into_owned())
+        .unwrap_or_default();
+    let mut body_html = parsed
+        .body_html(0)
+        .map(|c| c.into_owned())
+        .unwrap_or_else(|| {
+            let escaped = body_text
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('\n', "<br/>");
+            format!("<div style=\"font-family:'Segoe UI',system-ui,sans-serif;white-space:pre-wrap;\">{escaped}</div>")
+        });
+
+    let unsubscribe_url = extract_unsubscribe_url(&parsed);
+    let mut ics_raw: Option<String> = None;
+
+    // Resolve inline cid: images into data: URIs and capture any text/calendar invite part
+    for part in &parsed.parts {
+        let mime_type = part
+            .content_type()
+            .map(|ct| match ct.subtype() {
+                Some(sub) => format!("{}/{sub}", ct.ctype()),
+                None => ct.ctype().to_string(),
+            })
+            .unwrap_or_else(|| "application/octet-stream".to_string());
+        let mime_lower = mime_type.to_lowercase();
+        let bytes = part.contents();
+
+        if ics_raw.is_none() && mime_lower.contains("text/calendar") {
+            if let Ok(text) = std::str::from_utf8(bytes) {
+                if text.contains("BEGIN:VEVENT") {
+                    ics_raw = Some(text.to_string());
+                }
+            }
+        }
+
+        if let Some(cid_raw) = part.content_id() {
+            let cid = cid_raw.trim().trim_start_matches('<').trim_end_matches('>');
+            if !cid.is_empty() && mime_lower.starts_with("image/") && bytes.len() <= 2 * 1024 * 1024 {
+                let data_uri = format!(
+                    "data:{mime_type};base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(bytes)
+                );
+                let needle = format!("cid:{cid}");
+                if body_html.contains(&needle) {
+                    body_html = body_html.replace(&needle, &data_uri);
+                }
+            }
+        }
+    }
+
+    let snippet = build_snippet(&body_text, &body_html);
+    let date_iso = parsed
+        .date()
+        .map(|d| d.to_rfc3339())
+        .unwrap_or_else(|| Utc::now().to_rfc3339());
+    let is_focused = infer_focused(&from_email, &subject);
+
+    let mut attachments = Vec::new();
+    for part in parsed.attachments() {
+        let filename = part
+            .attachment_name()
+            .unwrap_or("attachment.bin")
+            .to_string();
+        let mime_type = part
+            .content_type()
+            .map(|ct| match ct.subtype() {
+                Some(sub) => format!("{}/{sub}", ct.ctype()),
+                None => ct.ctype().to_string(),
+            })
+            .unwrap_or_else(|| "application/octet-stream".to_string());
+        let bytes = part.contents();
+        if ics_raw.is_none()
+            && (filename.to_lowercase().ends_with(".ics")
+                || mime_type.to_lowercase().contains("text/calendar"))
+        {
+            if let Ok(text) = std::str::from_utf8(bytes) {
+                if text.contains("BEGIN:VEVENT") {
+                    ics_raw = Some(text.to_string());
+                }
+            }
+        }
+        // Keep inline DB attachment cache reasonable (<= 8 MB per attachment)
+        if bytes.len() <= 8 * 1024 * 1024 {
+            attachments.push(AttachmentPayload {
+                filename,
+                mime_type,
+                content_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+            });
+        }
+    }
+
+    let Ok((saved_id, is_new)) = db.upsert_message_with_status(
+        account_id,
+        folder_id,
+        uid,
+        message_id.as_deref(),
+        &thread_id,
+        &from_name,
+        &from_email,
+        &to,
+        &cc,
+        &[],
+        &subject,
+        &snippet,
+        &body_html,
+        &body_text,
+        &date_iso,
+        is_read,
+        is_flagged,
+        false,
+        is_focused,
+        &[],
+        &attachments,
+    ) else {
+        return None;
+    };
+
+    let _ = db.set_message_extras(&saved_id, unsubscribe_url.as_deref(), ics_raw.as_deref());
+
+    let notify_summary = if is_new && !is_initial_sync && role == "inbox" && !is_read {
+        Some(MessageSummary {
+            id: saved_id,
+            account_id: account_id.to_string(),
+            folder_id: folder_id.to_string(),
+            remote_uid: uid,
+            message_id,
+            thread_id,
+            from_name,
+            from_email,
+            to,
+            subject,
+            snippet,
+            date_iso,
+            is_read,
+            is_flagged,
+            is_pinned: false,
+            is_focused,
+            has_attachments: !attachments.is_empty(),
+            categories: Vec::new(),
+            snoozed_until: None,
+            thread_count: 1,
+        })
+    } else {
+        None
+    };
+
+    Some((is_new, notify_summary))
+}
+
 pub fn sync_imap_account(
     db: &Database,
     secrets: &AccountSecrets,
@@ -232,7 +445,10 @@ pub fn sync_imap_account(
             }
             let (role, display_name, sort_order) = classify_folder(&remote);
             let fid = db.upsert_folder(account_id, &display_name, &remote, role, sort_order)?;
-            if matches!(role, "inbox" | "sent" | "drafts" | "archive" | "junk" | "trash") {
+            if matches!(
+                role,
+                "inbox" | "sent" | "drafts" | "archive" | "junk" | "trash" | "custom"
+            ) {
                 folder_targets.push((fid, remote, role));
             }
         }
@@ -264,132 +480,14 @@ pub fn sync_imap_account(
         };
 
         for fetch in fetches.iter() {
-            let Some(raw) = fetch.body() else {
-                continue;
-            };
-            let uid = fetch.uid;
-            let flags = fetch.flags();
-            let is_read = flags.iter().any(|f| matches!(f, Flag::Seen));
-            let is_flagged = flags.iter().any(|f| matches!(f, Flag::Flagged));
-
-            let Some(parsed) = MessageParser::default().parse(raw) else {
-                continue;
-            };
-
-            let from_list = extract_addresses(parsed.from());
-            let (from_name, from_email) = from_list
-                .first()
-                .map(|a| (a.name.clone(), a.email.clone()))
-                .unwrap_or_else(|| ("Unknown Sender".to_string(), "unknown@invalid".to_string()));
-
-            let to = extract_addresses(parsed.to());
-            let cc = extract_addresses(parsed.cc());
-            let subject = parsed
-                .subject()
-                .map(|s| s.to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "(No subject)".to_string());
-            let message_id = parsed.message_id().map(|s| s.to_string());
-            let thread_id = subject
-                .trim_start_matches("Re:")
-                .trim_start_matches("RE:")
-                .trim_start_matches("Fwd:")
-                .trim()
-                .to_lowercase();
-
-            let body_text = parsed
-                .body_text(0)
-                .map(|c| c.into_owned())
-                .unwrap_or_default();
-            let body_html = parsed
-                .body_html(0)
-                .map(|c| c.into_owned())
-                .unwrap_or_else(|| {
-                    let escaped = body_text
-                        .replace('&', "&amp;")
-                        .replace('<', "&lt;")
-                        .replace('>', "&gt;")
-                        .replace('\n', "<br/>");
-                    format!("<div style=\"font-family:'Segoe UI',system-ui,sans-serif;white-space:pre-wrap;\">{escaped}</div>")
-                });
-            let snippet = build_snippet(&body_text, &body_html);
-            let date_iso = parsed
-                .date()
-                .map(|d| d.to_rfc3339())
-                .unwrap_or_else(|| Utc::now().to_rfc3339());
-            let is_focused = infer_focused(&from_email, &subject);
-
-            let mut attachments = Vec::new();
-            for part in parsed.attachments() {
-                let filename = part
-                    .attachment_name()
-                    .unwrap_or("attachment.bin")
-                    .to_string();
-                let mime_type = part
-                    .content_type()
-                    .map(|ct| match ct.subtype() {
-                        Some(sub) => format!("{}/{sub}", ct.ctype()),
-                        None => ct.ctype().to_string(),
-                    })
-                    .unwrap_or_else(|| "application/octet-stream".to_string());
-                let bytes = part.contents();
-                // Keep inline DB attachment cache reasonable (<= 8 MB per attachment)
-                if bytes.len() <= 8 * 1024 * 1024 {
-                    attachments.push(AttachmentPayload {
-                        filename,
-                        mime_type,
-                        content_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
-                    });
-                }
-            }
-
-            if let Ok((saved_id, is_new)) = db.upsert_message_with_status(
-                account_id,
-                &folder_id,
-                uid,
-                message_id.as_deref(),
-                &thread_id,
-                &from_name,
-                &from_email,
-                &to,
-                &cc,
-                &[],
-                &subject,
-                &snippet,
-                &body_html,
-                &body_text,
-                &date_iso,
-                is_read,
-                is_flagged,
-                false,
-                is_focused,
-                &[],
-                &attachments,
-            ) {
+            if let Some((is_new, maybe_notify)) =
+                ingest_imap_fetch(db, account_id, &folder_id, role, is_initial_sync, fetch)
+            {
                 if is_new {
                     total_new += 1;
-                    if !is_initial_sync && role == "inbox" && !is_read {
-                        new_inbox_messages.push(MessageSummary {
-                            id: saved_id,
-                            account_id: account_id.clone(),
-                            folder_id: folder_id.clone(),
-                            remote_uid: uid,
-                            message_id: message_id.clone(),
-                            thread_id: thread_id.clone(),
-                            from_name: from_name.clone(),
-                            from_email: from_email.clone(),
-                            to: to.clone(),
-                            subject: subject.clone(),
-                            snippet: snippet.clone(),
-                            date_iso: date_iso.clone(),
-                            is_read,
-                            is_flagged,
-                            is_pinned: false,
-                            is_focused,
-                            has_attachments: !attachments.is_empty(),
-                            categories: Vec::new(),
-                        });
-                    }
+                }
+                if let Some(summary) = maybe_notify {
+                    new_inbox_messages.push(summary);
                 }
             }
         }
@@ -409,6 +507,102 @@ pub fn sync_imap_account(
         },
         new_inbox_messages,
     })
+}
+
+pub fn load_older_folder_messages(
+    db: &Database,
+    secrets: &AccountSecrets,
+    oauth_token: Option<&str>,
+    folder_id: &str,
+    remote_folder: &str,
+    role: &str,
+    batch_size: usize,
+) -> Result<usize, String> {
+    let oldest_uid = db.get_oldest_remote_uid(folder_id)?;
+    let mut session = connect_imap(secrets, oauth_token)?;
+    let mailbox = session
+        .select(remote_folder)
+        .map_err(|e| format!("Failed selecting {remote_folder}: {e}"))?;
+    if mailbox.exists == 0 {
+        let _ = session.logout();
+        return Ok(0);
+    }
+
+    let mut target_uids: Vec<u32> = match oldest_uid {
+        Some(uid) if uid > 1 => {
+            let query = format!("UID 1:{}", uid - 1);
+            session
+                .uid_search(&query)
+                .map(|set| set.into_iter().collect())
+                .unwrap_or_default()
+        }
+        Some(_) => Vec::new(),
+        None => session
+            .uid_search("ALL")
+            .map(|set| set.into_iter().collect())
+            .unwrap_or_default(),
+    };
+
+    target_uids.sort_unstable();
+    let take_count = batch_size.min(target_uids.len());
+    if take_count == 0 {
+        let _ = session.logout();
+        return Ok(0);
+    }
+    let slice = &target_uids[target_uids.len() - take_count..];
+    let uid_list: String = slice
+        .iter()
+        .map(|u| u.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+
+    let fetches = session
+        .uid_fetch(&uid_list, "(UID FLAGS BODY.PEEK[])")
+        .map_err(|e| format!("IMAP fetch older messages failed: {e}"))?;
+
+    let mut loaded = 0usize;
+    for fetch in fetches.iter() {
+        if let Some((is_new, _)) =
+            ingest_imap_fetch(db, &secrets.account.id, folder_id, role, true, fetch)
+        {
+            if is_new {
+                loaded += 1;
+            }
+        }
+    }
+    let _ = session.logout();
+    Ok(loaded)
+}
+
+pub fn empty_remote_folder(
+    secrets: &AccountSecrets,
+    oauth_token: Option<&str>,
+    remote_folder: &str,
+) -> Result<(), String> {
+    let mut session = connect_imap(secrets, oauth_token)?;
+    let mailbox = session
+        .select(remote_folder)
+        .map_err(|e| format!("Failed selecting {remote_folder}: {e}"))?;
+    if mailbox.exists > 0 {
+        let range = format!("1:{}", mailbox.exists);
+        let _ = session.store(&range, "+FLAGS.SILENT (\\Deleted)");
+        let _ = session.expunge();
+    }
+    let _ = session.logout();
+    Ok(())
+}
+
+pub fn create_remote_folder(
+    secrets: &AccountSecrets,
+    oauth_token: Option<&str>,
+    folder_name: &str,
+) -> Result<(), String> {
+    let mut session = connect_imap(secrets, oauth_token)?;
+    session
+        .create(folder_name)
+        .map_err(|e| format!("Failed creating IMAP folder '{folder_name}': {e}"))?;
+    let _ = session.logout();
+    Ok(())
 }
 
 pub fn update_remote_flags(

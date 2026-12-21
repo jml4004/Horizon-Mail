@@ -1,12 +1,13 @@
+use crate::crypto::SecretCipher;
 use crate::models::{
     Account, AccountSecrets, AppSettings, AttachmentMeta, AttachmentPayload, CalendarEvent,
-    Contact, EmailAddress, Folder, MessageDetail, MessageFilter, MessageSummary,
-    SaveCalendarEventInput, SaveContactInput,
+    CalendarInviteInfo, Contact, EmailAddress, Folder, MessageDetail, MessageFilter,
+    MessageSummary, SaveCalendarEventInput, SaveContactInput,
 };
 use base64::Engine;
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use uuid::Uuid;
 
@@ -31,18 +32,30 @@ const BUNDLED_GOOGLE_CLIENT_SECRET: &str = match option_env!("HORIZON_GOOGLE_CLI
 
 pub struct Database {
     pub conn: Mutex<Connection>,
+    pub cipher: SecretCipher,
+    pub data_dir: Option<PathBuf>,
 }
 
 impl Database {
     pub fn open(path: &Path) -> Result<Self, String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("Failed creating data dir: {e}"))?;
+        let data_dir = path.parent().map(|p| p.to_path_buf());
+        if let Some(ref parent) = data_dir {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed creating data dir: {e}"))?;
         }
+        let cipher = match &data_dir {
+            Some(dir) => SecretCipher::load_or_create(dir)?,
+            None => SecretCipher::ephemeral(),
+        };
         let conn = Connection::open(path).map_err(|e| format!("Failed opening SQLite db: {e}"))?;
-        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")
-            .map_err(|e| format!("Failed setting PRAGMAs: {e}"))?;
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;",
+        )
+        .map_err(|e| format!("Failed setting PRAGMAs: {e}"))?;
         let db = Self {
             conn: Mutex::new(conn),
+            cipher,
+            data_dir,
         };
         db.migrate()?;
         Ok(db)
@@ -164,6 +177,25 @@ impl Database {
             ",
         )
         .map_err(|e| format!("Migration error: {e}"))?;
+
+        // Idempotent incremental column migrations for existing databases
+        let alters = [
+            "ALTER TABLE accounts ADD COLUMN signature_html TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE messages ADD COLUMN unsubscribe_url TEXT",
+            "ALTER TABLE messages ADD COLUMN snoozed_until TEXT",
+            "ALTER TABLE messages ADD COLUMN ics_raw TEXT",
+        ];
+        for sql in alters {
+            let _ = conn.execute(sql, []);
+        }
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(account_id, thread_id)",
+            [],
+        );
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_messages_snoozed ON messages(snoozed_until) WHERE snoozed_until IS NOT NULL",
+            [],
+        );
         Ok(())
     }
 
@@ -208,6 +240,10 @@ impl Database {
             ),
             auto_sync_minutes: get_val("auto_sync_minutes", "5").parse::<u32>().unwrap_or(5),
             notifications_enabled: get_val("notifications_enabled", "true") == "true",
+            conversation_view: get_val("conversation_view", "true") == "true",
+            swipe_left_action: get_val("swipe_left_action", "delete"),
+            swipe_right_action: get_val("swipe_right_action", "toggle_read"),
+            biometric_lock_enabled: get_val("biometric_lock_enabled", "false") == "true",
             microsoft_client_id: get_non_empty("microsoft_client_id", BUNDLED_MICROSOFT_CLIENT_ID),
             microsoft_tenant_id: get_non_empty("microsoft_tenant_id", default_tenant),
             google_client_id: get_non_empty("google_client_id", BUNDLED_GOOGLE_CLIENT_ID),
@@ -239,6 +275,24 @@ impl Database {
                     "false".to_string()
                 },
             ),
+            (
+                "conversation_view",
+                if settings.conversation_view {
+                    "true".to_string()
+                } else {
+                    "false".to_string()
+                },
+            ),
+            ("swipe_left_action", settings.swipe_left_action.clone()),
+            ("swipe_right_action", settings.swipe_right_action.clone()),
+            (
+                "biometric_lock_enabled",
+                if settings.biometric_lock_enabled {
+                    "true".to_string()
+                } else {
+                    "false".to_string()
+                },
+            ),
             ("microsoft_client_id", settings.microsoft_client_id.trim().to_string()),
             (
                 "microsoft_tenant_id",
@@ -260,6 +314,17 @@ impl Database {
             .map_err(|e| e.to_string())?;
         }
         drop(conn);
+
+        // Mirror biometric lock flag to a tiny marker file so Android MainActivity can check it on launch
+        if let Some(ref dir) = self.data_dir {
+            let marker = dir.join(".biometric_lock");
+            if settings.biometric_lock_enabled {
+                let _ = std::fs::write(&marker, "1");
+            } else {
+                let _ = std::fs::remove_file(&marker);
+            }
+        }
+
         self.get_settings()
     }
 
@@ -270,7 +335,8 @@ impl Database {
         let mut stmt = conn
             .prepare(
                 "SELECT id, provider, display_name, email, imap_host, imap_port, imap_security,
-                        smtp_host, smtp_port, smtp_security, auth_type, color, is_default, last_synced_at
+                        smtp_host, smtp_port, smtp_security, auth_type, color, is_default, last_synced_at,
+                        signature_html
                  FROM accounts ORDER BY is_default DESC, display_name ASC",
             )
             .map_err(|e| e.to_string())?;
@@ -291,6 +357,7 @@ impl Database {
                     color: r.get(11)?,
                     is_default: r.get::<_, i64>(12)? != 0,
                     last_synced_at: r.get(13)?,
+                    signature_html: r.get::<_, Option<String>>(14)?.unwrap_or_default(),
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -303,49 +370,59 @@ impl Database {
 
     pub fn get_account_secrets(&self, account_id: &str) -> Result<AccountSecrets, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.query_row(
-            "SELECT id, provider, display_name, email, imap_host, imap_port, imap_security,
-                    smtp_host, smtp_port, smtp_security, auth_type, color, is_default, last_synced_at,
-                    password, access_token, refresh_token, token_expires_at
-             FROM accounts WHERE id = ?1",
-            [account_id],
-            |r| {
-                Ok(AccountSecrets {
-                    account: Account {
-                        id: r.get(0)?,
-                        provider: r.get(1)?,
-                        display_name: r.get(2)?,
-                        email: r.get(3)?,
-                        imap_host: r.get(4)?,
-                        imap_port: r.get::<_, i64>(5)? as u16,
-                        imap_security: r.get(6)?,
-                        smtp_host: r.get(7)?,
-                        smtp_port: r.get::<_, i64>(8)? as u16,
-                        smtp_security: r.get(9)?,
-                        auth_type: r.get(10)?,
-                        color: r.get(11)?,
-                        is_default: r.get::<_, i64>(12)? != 0,
-                        last_synced_at: r.get(13)?,
-                    },
-                    password: r.get(14)?,
-                    access_token: r.get(15)?,
-                    refresh_token: r.get(16)?,
-                    token_expires_at: r.get(17)?,
-                })
-            },
-        )
-        .map_err(|e| format!("Account not found: {e}"))
+        let mut raw = conn
+            .query_row(
+                "SELECT id, provider, display_name, email, imap_host, imap_port, imap_security,
+                        smtp_host, smtp_port, smtp_security, auth_type, color, is_default, last_synced_at,
+                        password, access_token, refresh_token, token_expires_at, signature_html
+                 FROM accounts WHERE id = ?1",
+                [account_id],
+                |r| {
+                    Ok(AccountSecrets {
+                        account: Account {
+                            id: r.get(0)?,
+                            provider: r.get(1)?,
+                            display_name: r.get(2)?,
+                            email: r.get(3)?,
+                            imap_host: r.get(4)?,
+                            imap_port: r.get::<_, i64>(5)? as u16,
+                            imap_security: r.get(6)?,
+                            smtp_host: r.get(7)?,
+                            smtp_port: r.get::<_, i64>(8)? as u16,
+                            smtp_security: r.get(9)?,
+                            auth_type: r.get(10)?,
+                            color: r.get(11)?,
+                            is_default: r.get::<_, i64>(12)? != 0,
+                            last_synced_at: r.get(13)?,
+                            signature_html: r.get::<_, Option<String>>(18)?.unwrap_or_default(),
+                        },
+                        password: r.get(14)?,
+                        access_token: r.get(15)?,
+                        refresh_token: r.get(16)?,
+                        token_expires_at: r.get(17)?,
+                    })
+                },
+            )
+            .map_err(|e| format!("Account not found: {e}"))?;
+
+        raw.password = self.cipher.decrypt_opt(raw.password);
+        raw.access_token = self.cipher.decrypt_opt(raw.access_token);
+        raw.refresh_token = self.cipher.decrypt_opt(raw.refresh_token);
+        Ok(raw)
     }
 
     pub fn insert_account(&self, secrets: &AccountSecrets) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let a = &secrets.account;
+        let enc_pass = self.cipher.encrypt_opt(secrets.password.as_deref())?;
+        let enc_access = self.cipher.encrypt_opt(secrets.access_token.as_deref())?;
+        let enc_refresh = self.cipher.encrypt_opt(secrets.refresh_token.as_deref())?;
         conn.execute(
             "INSERT INTO accounts (
                 id, provider, display_name, email, imap_host, imap_port, imap_security,
                 smtp_host, smtp_port, smtp_security, auth_type, password, access_token,
-                refresh_token, token_expires_at, color, is_default, last_synced_at
-             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+                refresh_token, token_expires_at, color, is_default, last_synced_at, signature_html
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
             params![
                 a.id,
                 a.provider,
@@ -358,16 +435,31 @@ impl Database {
                 a.smtp_port as i64,
                 a.smtp_security,
                 a.auth_type,
-                secrets.password,
-                secrets.access_token,
-                secrets.refresh_token,
+                enc_pass,
+                enc_access,
+                enc_refresh,
                 secrets.token_expires_at,
                 a.color,
                 if a.is_default { 1 } else { 0 },
-                a.last_synced_at
+                a.last_synced_at,
+                a.signature_html
             ],
         )
         .map_err(|e| format!("Insert account failed: {e}"))?;
+        Ok(())
+    }
+
+    pub fn update_account_signature(
+        &self,
+        account_id: &str,
+        signature_html: &str,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE accounts SET signature_html = ?1 WHERE id = ?2",
+            params![signature_html, account_id],
+        )
+        .map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -379,16 +471,18 @@ impl Database {
         expires_at: i64,
     ) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let enc_access = self.cipher.encrypt(access_token)?;
         if let Some(rt) = refresh_token {
+            let enc_refresh = self.cipher.encrypt(rt)?;
             conn.execute(
                 "UPDATE accounts SET access_token = ?1, refresh_token = ?2, token_expires_at = ?3 WHERE id = ?4",
-                params![access_token, rt, expires_at, account_id],
+                params![enc_access, enc_refresh, expires_at, account_id],
             )
             .map_err(|e| e.to_string())?;
         } else {
             conn.execute(
                 "UPDATE accounts SET access_token = ?1, token_expires_at = ?2 WHERE id = ?3",
-                params![access_token, expires_at, account_id],
+                params![enc_access, expires_at, account_id],
             )
             .map_err(|e| e.to_string())?;
         }
@@ -759,13 +853,17 @@ impl Database {
         let trimmed_query = filter.query.as_deref().unwrap_or("").trim().to_string();
 
         if trimmed_query.is_empty() {
-            if filter.folder_id == "unified-inbox" {
+            if filter.folder_id == "snoozed" {
+                clauses.push("m.snoozed_until IS NOT NULL".to_string());
+            } else if filter.folder_id == "unified-inbox" {
                 clauses.push(
                     "m.folder_id IN (SELECT id FROM folders WHERE role = 'inbox')".to_string(),
                 );
+                clauses.push("m.snoozed_until IS NULL".to_string());
             } else {
                 clauses.push("m.folder_id = ?".to_string());
                 values.push(rusqlite::types::Value::Text(filter.folder_id.clone()));
+                clauses.push("m.snoozed_until IS NULL".to_string());
             }
 
             if let Some(tab) = filter.tab.as_deref() {
@@ -817,7 +915,8 @@ impl Database {
             "SELECT m.id, m.account_id, m.folder_id, m.remote_uid, m.message_id, m.thread_id,
                     m.from_name, m.from_email, m.to_json, m.subject, m.snippet, m.date_iso,
                     m.is_read, m.is_flagged, m.is_pinned, m.is_focused, m.has_attachments,
-                    m.categories_json
+                    m.categories_json, m.snoozed_until,
+                    (SELECT COUNT(*) FROM messages m2 WHERE m2.account_id = m.account_id AND m2.thread_id = m.thread_id) AS thread_count
              FROM messages m
              {where_sql}
              ORDER BY m.is_pinned DESC, m.date_iso DESC
@@ -851,6 +950,8 @@ impl Database {
                     is_focused: r.get::<_, i64>(15)? != 0,
                     has_attachments: r.get::<_, i64>(16)? != 0,
                     categories: serde_json::from_str(&cat_str).unwrap_or_default(),
+                    snoozed_until: r.get(18)?,
+                    thread_count: r.get::<_, i64>(19).unwrap_or(1),
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -862,78 +963,330 @@ impl Database {
         Ok(out)
     }
 
+    pub fn parse_ics_invite(raw: &str) -> Option<CalendarInviteInfo> {
+        if !raw.contains("BEGIN:VEVENT") {
+            return None;
+        }
+        // Unfold RFC 5545 folded lines (CRLF + space/tab)
+        let unfolded = raw
+            .replace("\r\n ", "")
+            .replace("\r\n\t", "")
+            .replace("\n ", "")
+            .replace("\n\t", "");
+
+        let mut in_event = false;
+        let mut summary = String::new();
+        let mut dtstart = String::new();
+        let mut dtend = String::new();
+        let mut location = String::new();
+        let mut description = String::new();
+        let mut organizer = String::new();
+
+        for line in unfolded.lines() {
+            let trimmed = line.trim();
+            if trimmed == "BEGIN:VEVENT" {
+                in_event = true;
+                continue;
+            }
+            if trimmed == "END:VEVENT" {
+                break;
+            }
+            if !in_event {
+                continue;
+            }
+            let Some((key_part, val_part)) = trimmed.split_once(':') else {
+                continue;
+            };
+            let key = key_part.split(';').next().unwrap_or("").to_uppercase();
+            let val = val_part
+                .replace("\\n", "\n")
+                .replace("\\,", ",")
+                .replace("\\;", ";")
+                .trim()
+                .to_string();
+            match key.as_str() {
+                "SUMMARY" => summary = val,
+                "DTSTART" => dtstart = Self::ics_date_to_iso(&val),
+                "DTEND" => dtend = Self::ics_date_to_iso(&val),
+                "LOCATION" => location = val,
+                "DESCRIPTION" => description = val,
+                "ORGANIZER" => organizer = val.trim_start_matches("mailto:").trim_start_matches("MAILTO:").to_string(),
+                _ => {}
+            }
+        }
+
+        if summary.is_empty() && dtstart.is_empty() {
+            return None;
+        }
+        if summary.is_empty() {
+            summary = "Calendar Invitation".to_string();
+        }
+        if dtstart.is_empty() {
+            dtstart = Utc::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+        }
+        if dtend.is_empty() {
+            dtend = dtstart.clone();
+        }
+        Some(CalendarInviteInfo {
+            summary,
+            start_iso: dtstart,
+            end_iso: dtend,
+            location,
+            description,
+            organizer,
+        })
+    }
+
+    fn ics_date_to_iso(raw: &str) -> String {
+        let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+        if digits.len() >= 14 {
+            format!(
+                "{}-{}-{}T{}:{}:{}",
+                &digits[0..4],
+                &digits[4..6],
+                &digits[6..8],
+                &digits[8..10],
+                &digits[10..12],
+                &digits[12..14]
+            )
+        } else if digits.len() >= 8 {
+            format!("{}-{}-{}T09:00:00", &digits[0..4], &digits[4..6], &digits[6..8])
+        } else {
+            raw.to_string()
+        }
+    }
+
+    pub fn set_message_extras(
+        &self,
+        message_id: &str,
+        unsubscribe_url: Option<&str>,
+        ics_raw: Option<&str>,
+    ) -> Result<(), String> {
+        if unsubscribe_url.is_none() && ics_raw.is_none() {
+            return Ok(());
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE messages
+             SET unsubscribe_url = COALESCE(?1, unsubscribe_url),
+                 ics_raw = COALESCE(?2, ics_raw)
+             WHERE id = ?3",
+            params![unsubscribe_url, ics_raw, message_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     pub fn get_message_detail(&self, message_id: &str) -> Result<MessageDetail, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let detail = conn
+        let (mut out, ics_raw) = conn
             .query_row(
-                "SELECT id, account_id, folder_id, remote_uid, message_id, thread_id,
-                        from_name, from_email, to_json, cc_json, bcc_json, subject, snippet,
-                        body_html, body_text, date_iso, is_read, is_flagged, is_pinned,
-                        is_focused, has_attachments, categories_json
-                 FROM messages WHERE id = ?1",
+                "SELECT m.id, m.account_id, m.folder_id, m.remote_uid, m.message_id, m.thread_id,
+                        m.from_name, m.from_email, m.to_json, m.cc_json, m.bcc_json, m.subject, m.snippet,
+                        m.body_html, m.body_text, m.date_iso, m.is_read, m.is_flagged, m.is_pinned,
+                        m.is_focused, m.has_attachments, m.categories_json,
+                        m.unsubscribe_url, m.snoozed_until, m.ics_raw,
+                        (SELECT COUNT(*) FROM messages m2 WHERE m2.account_id = m.account_id AND m2.thread_id = m.thread_id)
+                 FROM messages m WHERE m.id = ?1",
                 [message_id],
                 |r| {
                     let to_str: String = r.get(8)?;
                     let cc_str: String = r.get(9)?;
                     let bcc_str: String = r.get(10)?;
                     let cat_str: String = r.get(21)?;
-                    Ok(MessageDetail {
-                        summary: MessageSummary {
-                            id: r.get(0)?,
-                            account_id: r.get(1)?,
-                            folder_id: r.get(2)?,
-                            remote_uid: r.get::<_, Option<i64>>(3)?.map(|v| v as u32),
-                            message_id: r.get(4)?,
-                            thread_id: r.get(5)?,
-                            from_name: r.get(6)?,
-                            from_email: r.get(7)?,
-                            to: serde_json::from_str(&to_str).unwrap_or_default(),
-                            subject: r.get(11)?,
-                            snippet: r.get(12)?,
-                            date_iso: r.get(15)?,
-                            is_read: r.get::<_, i64>(16)? != 0,
-                            is_flagged: r.get::<_, i64>(17)? != 0,
-                            is_pinned: r.get::<_, i64>(18)? != 0,
-                            is_focused: r.get::<_, i64>(19)? != 0,
-                            has_attachments: r.get::<_, i64>(20)? != 0,
-                            categories: serde_json::from_str(&cat_str).unwrap_or_default(),
+                    let unsub: Option<String> = r.get(22)?;
+                    let snoozed: Option<String> = r.get(23)?;
+                    let ics: Option<String> = r.get(24)?;
+                    let tcount: i64 = r.get::<_, i64>(25).unwrap_or(1);
+                    Ok((
+                        MessageDetail {
+                            summary: MessageSummary {
+                                id: r.get(0)?,
+                                account_id: r.get(1)?,
+                                folder_id: r.get(2)?,
+                                remote_uid: r.get::<_, Option<i64>>(3)?.map(|v| v as u32),
+                                message_id: r.get(4)?,
+                                thread_id: r.get(5)?,
+                                from_name: r.get(6)?,
+                                from_email: r.get(7)?,
+                                to: serde_json::from_str(&to_str).unwrap_or_default(),
+                                subject: r.get(11)?,
+                                snippet: r.get(12)?,
+                                date_iso: r.get(15)?,
+                                is_read: r.get::<_, i64>(16)? != 0,
+                                is_flagged: r.get::<_, i64>(17)? != 0,
+                                is_pinned: r.get::<_, i64>(18)? != 0,
+                                is_focused: r.get::<_, i64>(19)? != 0,
+                                has_attachments: r.get::<_, i64>(20)? != 0,
+                                categories: serde_json::from_str(&cat_str).unwrap_or_default(),
+                                snoozed_until: snoozed,
+                                thread_count: tcount,
+                            },
+                            cc: serde_json::from_str(&cc_str).unwrap_or_default(),
+                            bcc: serde_json::from_str(&bcc_str).unwrap_or_default(),
+                            body_html: r.get(13)?,
+                            body_text: r.get(14)?,
+                            attachments: Vec::new(),
+                            unsubscribe_url: unsub,
+                            calendar_invite: None,
                         },
-                        cc: serde_json::from_str(&cc_str).unwrap_or_default(),
-                        bcc: serde_json::from_str(&bcc_str).unwrap_or_default(),
-                        body_html: r.get(13)?,
-                        body_text: r.get(14)?,
-                        attachments: Vec::new(),
-                    })
+                        ics,
+                    ))
                 },
             )
             .map_err(|e| format!("Message not found: {e}"))?;
 
         let mut stmt = conn
             .prepare(
-                "SELECT id, message_id, filename, mime_type, size_bytes
+                "SELECT id, message_id, filename, mime_type, size_bytes, content_base64
                  FROM attachments WHERE message_id = ?1",
             )
             .map_err(|e| e.to_string())?;
         let atts = stmt
             .query_map([message_id], |r| {
-                Ok(AttachmentMeta {
-                    id: r.get(0)?,
-                    message_id: r.get(1)?,
-                    filename: r.get(2)?,
-                    mime_type: r.get(3)?,
-                    size_bytes: r.get(4)?,
-                })
+                Ok((
+                    AttachmentMeta {
+                        id: r.get(0)?,
+                        message_id: r.get(1)?,
+                        filename: r.get(2)?,
+                        mime_type: r.get(3)?,
+                        size_bytes: r.get(4)?,
+                    },
+                    r.get::<_, String>(5)?,
+                ))
             })
             .map_err(|e| e.to_string())?;
 
         let mut list = Vec::new();
+        let mut att_ics: Option<String> = None;
         for a in atts {
-            list.push(a.map_err(|e| e.to_string())?);
+            let (meta, b64) = a.map_err(|e| e.to_string())?;
+            if att_ics.is_none()
+                && (meta.filename.to_lowercase().ends_with(".ics")
+                    || meta.mime_type.to_lowercase().contains("text/calendar"))
+            {
+                if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&b64) {
+                    if let Ok(text) = String::from_utf8(bytes) {
+                        att_ics = Some(text);
+                    }
+                }
+            }
+            list.push(meta);
         }
 
-        let mut out = detail;
         out.attachments = list;
+        if let Some(raw_ics) = ics_raw.or(att_ics) {
+            out.calendar_invite = Self::parse_ics_invite(&raw_ics);
+        }
         Ok(out)
+    }
+
+    pub fn get_thread_messages(
+        &self,
+        account_id: &str,
+        thread_id: &str,
+    ) -> Result<Vec<MessageDetail>, String> {
+        let ids: Vec<String> = {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id FROM messages
+                     WHERE account_id = ?1 AND thread_id = ?2
+                     ORDER BY date_iso ASC
+                     LIMIT 50",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![account_id, thread_id], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            let mut v = Vec::new();
+            for row in rows {
+                v.push(row.map_err(|e| e.to_string())?);
+            }
+            v
+        };
+
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Ok(detail) = self.get_message_detail(&id) {
+                out.push(detail);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn snooze_message(&self, message_id: &str, until_iso: Option<&str>) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE messages SET snoozed_until = ?1 WHERE id = ?2",
+            params![until_iso, message_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn wake_due_snoozed_messages(&self) -> Result<Vec<MessageSummary>, String> {
+        let now_iso = Utc::now().to_rfc3339();
+        let due_ids: Vec<String> = {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id FROM messages
+                     WHERE snoozed_until IS NOT NULL AND snoozed_until <= ?1",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([&now_iso], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            let mut v = Vec::new();
+            for row in rows {
+                v.push(row.map_err(|e| e.to_string())?);
+            }
+            v
+        };
+
+        let mut woken = Vec::new();
+        for id in due_ids {
+            {
+                let conn = self.conn.lock().map_err(|e| e.to_string())?;
+                conn.execute(
+                    "UPDATE messages SET snoozed_until = NULL, is_read = 0, date_iso = ?1 WHERE id = ?2",
+                    params![now_iso, id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            if let Ok(detail) = self.get_message_detail(&id) {
+                woken.push(detail.summary);
+            }
+        }
+        Ok(woken)
+    }
+
+    pub fn empty_folder(&self, folder_id: &str) -> Result<usize, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM messages_fts WHERE message_pk IN (SELECT id FROM messages WHERE folder_id = ?1)",
+            [folder_id],
+        )
+        .map_err(|e| e.to_string())?;
+        let deleted = conn
+            .execute("DELETE FROM messages WHERE folder_id = ?1", [folder_id])
+            .map_err(|e| e.to_string())?;
+        Ok(deleted)
+    }
+
+    pub fn get_oldest_remote_uid(&self, folder_id: &str) -> Result<Option<u32>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let uid: Option<i64> = conn
+            .query_row(
+                "SELECT MIN(remote_uid) FROM messages WHERE folder_id = ?1 AND remote_uid IS NOT NULL",
+                [folder_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .flatten();
+        Ok(uid.map(|v| v as u32))
     }
 
     pub fn get_attachment_content(&self, attachment_id: &str) -> Result<(String, String, String), String> {
@@ -1225,6 +1578,8 @@ mod tests {
             .expect("pragmas");
         let db = Database {
             conn: Mutex::new(conn),
+            cipher: SecretCipher::ephemeral(),
+            data_dir: None,
         };
         db.migrate().expect("migrate");
         db
@@ -1452,6 +1807,7 @@ mod tests {
                 color: "#D13438".to_string(),
                 is_default: false,
                 last_synced_at: None,
+                signature_html: String::new(),
             },
             password: None,
             access_token: None,
@@ -1514,5 +1870,201 @@ mod tests {
         assert!(all_unified.iter().any(|m| m.account_id == "demo-outlook-account"));
         assert!(all_unified.iter().any(|m| m.account_id == acc2_id));
         assert_eq!(all_unified.len(), focused_unified.len() + other_unified.len());
+    }
+
+    #[test]
+    fn encrypted_account_secrets_roundtrip_and_signature_update() {
+        let db = in_memory_db();
+        let acc_id = "enc-test-account".to_string();
+        db.insert_account(&AccountSecrets {
+            account: Account {
+                id: acc_id.clone(),
+                provider: "google".to_string(),
+                display_name: "Encrypted User".to_string(),
+                email: "enc@gmail.com".to_string(),
+                imap_host: "imap.gmail.com".to_string(),
+                imap_port: 993,
+                imap_security: "tls".to_string(),
+                smtp_host: "smtp.gmail.com".to_string(),
+                smtp_port: 587,
+                smtp_security: "starttls".to_string(),
+                auth_type: "oauth2".to_string(),
+                color: "#D13438".to_string(),
+                is_default: false,
+                last_synced_at: None,
+                signature_html: "<p>Initial Sig</p>".to_string(),
+            },
+            password: Some("super-secret-pass".to_string()),
+            access_token: Some("ya29.access-token".to_string()),
+            refresh_token: Some("1//refresh-token".to_string()),
+            token_expires_at: Some(9999999999),
+        })
+        .unwrap();
+
+        // Raw database value must be encrypted with enc:v1: prefix
+        {
+            let conn = db.conn.lock().unwrap();
+            let raw_pw: String = conn
+                .query_row(
+                    "SELECT password FROM accounts WHERE id = ?1",
+                    [&acc_id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(raw_pw.starts_with("enc:v1:"));
+            assert_ne!(raw_pw, "super-secret-pass");
+        }
+
+        let loaded = db.get_account_secrets(&acc_id).unwrap();
+        assert_eq!(loaded.password.as_deref(), Some("super-secret-pass"));
+        assert_eq!(loaded.access_token.as_deref(), Some("ya29.access-token"));
+        assert_eq!(loaded.refresh_token.as_deref(), Some("1//refresh-token"));
+        assert_eq!(loaded.account.signature_html, "<p>Initial Sig</p>");
+
+        db.update_account_signature(&acc_id, "<p>Updated Sig</p>")
+            .unwrap();
+        let reloaded = db.get_account_secrets(&acc_id).unwrap();
+        assert_eq!(reloaded.account.signature_html, "<p>Updated Sig</p>");
+    }
+
+    #[test]
+    fn snooze_and_wake_lifecycle() {
+        let db = in_memory_db();
+        seed::seed_demo_data_if_empty(&db).unwrap();
+        let inbox = db
+            .find_folder_by_role("demo-outlook-account", "inbox")
+            .unwrap()
+            .unwrap();
+        let msgs = db
+            .list_messages(&MessageFilter {
+                folder_id: inbox.id.clone(),
+                tab: Some("all".to_string()),
+                filter: None,
+                query: None,
+            })
+            .unwrap();
+        let target_id = msgs[0].id.clone();
+
+        // Snooze into the past so wake_due_snoozed_messages wakes it immediately
+        db.snooze_message(&target_id, Some("2020-01-01T00:00:00Z"))
+            .unwrap();
+        let after_snooze = db
+            .list_messages(&MessageFilter {
+                folder_id: inbox.id.clone(),
+                tab: Some("all".to_string()),
+                filter: None,
+                query: None,
+            })
+            .unwrap();
+        assert!(!after_snooze.iter().any(|m| m.id == target_id));
+
+        let snoozed_list = db
+            .list_messages(&MessageFilter {
+                folder_id: "snoozed".to_string(),
+                tab: None,
+                filter: None,
+                query: None,
+            })
+            .unwrap();
+        assert!(snoozed_list.iter().any(|m| m.id == target_id));
+
+        let woken = db.wake_due_snoozed_messages().unwrap();
+        assert!(woken.iter().any(|m| m.id == target_id && !m.is_read));
+    }
+
+    #[test]
+    fn ics_invite_parsing_and_threads_and_empty_folder() {
+        let db = in_memory_db();
+        seed::seed_demo_data_if_empty(&db).unwrap();
+        let trash = db
+            .find_folder_by_role("demo-outlook-account", "trash")
+            .unwrap()
+            .unwrap();
+
+        let id1 = db
+            .insert_message(
+                "demo-outlook-account",
+                &trash.id,
+                Some(10),
+                Some("<t1@example.com>"),
+                "project-sync",
+                "Alice",
+                "alice@example.com",
+                &[],
+                &[],
+                &[],
+                "Project Sync",
+                "First msg",
+                "<p>First</p>",
+                "First",
+                "2026-12-01T10:00:00Z",
+                true,
+                false,
+                false,
+                true,
+                &[],
+                &[],
+            )
+            .unwrap();
+
+        let id2 = db
+            .insert_message(
+                "demo-outlook-account",
+                &trash.id,
+                Some(11),
+                Some("<t2@example.com>"),
+                "project-sync",
+                "Bob",
+                "bob@example.com",
+                &[],
+                &[],
+                &[],
+                "Re: Project Sync",
+                "Second msg",
+                "<p>Second</p>",
+                "Second",
+                "2026-12-01T11:00:00Z",
+                false,
+                false,
+                false,
+                true,
+                &[],
+                &[],
+            )
+            .unwrap();
+
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Quarterly Review\r\nDTSTART:20261215T140000Z\r\nDTEND:20261215T150000Z\r\nLOCATION:Boardroom 3\r\nORGANIZER:mailto:boss@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR";
+        db.set_message_extras(&id2, Some("https://example.com/unsub"), Some(ics))
+            .unwrap();
+
+        let detail = db.get_message_detail(&id2).unwrap();
+        assert_eq!(detail.summary.thread_count, 2);
+        assert_eq!(
+            detail.unsubscribe_url.as_deref(),
+            Some("https://example.com/unsub")
+        );
+        let inv = detail.calendar_invite.expect("parsed calendar invite");
+        assert_eq!(inv.summary, "Quarterly Review");
+        assert_eq!(inv.location, "Boardroom 3");
+        assert_eq!(inv.organizer, "boss@example.com");
+
+        let thread = db
+            .get_thread_messages("demo-outlook-account", "project-sync")
+            .unwrap();
+        assert_eq!(thread.len(), 2);
+        assert_eq!(thread[0].summary.id, id1);
+        assert_eq!(thread[1].summary.id, id2);
+
+        let deleted = db.empty_folder(&trash.id).unwrap();
+        assert!(deleted >= 2);
+        let remaining = db
+            .list_messages(&MessageFilter {
+                folder_id: trash.id,
+                tab: None,
+                filter: None,
+                query: None,
+            })
+            .unwrap();
+        assert!(remaining.is_empty());
     }
 }

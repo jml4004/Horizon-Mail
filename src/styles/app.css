@@ -1901,6 +1901,237 @@
     left: 16px;
     right: 16px;
     bottom: calc(70px + env(safe-area-inset-bottom, 0px));
-    justify-content: center;
+    justify-content: space-between;
   }
+}
+
+/* =====================================================
+   Power Features: Undo Toast, Threads, Snooze, Invites
+   ===================================================== */
+.toast-undo-btn {
+  margin-left: 12px;
+  padding: 4px 10px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.toast-undo-btn:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.folder-new-btn {
+  border: none;
+  background: transparent;
+  color: var(--fg-secondary);
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.folder-new-btn:hover {
+  background: var(--bg-hover);
+  color: var(--brand);
+}
+
+.thread-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--brand-subtle);
+  color: var(--brand);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.snooze-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(202, 80, 16, 0.14);
+  color: #CA5010;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.empty-folder-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--fg-secondary);
+  flex-shrink: 0;
+}
+
+.load-older-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 14px 12px 24px 12px;
+}
+
+.snooze-popover {
+  position: absolute;
+  top: 34px;
+  right: 0;
+  min-width: 196px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  z-index: 160;
+}
+
+.snooze-option {
+  border: none;
+  background: transparent;
+  color: var(--fg-primary);
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 4px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.snooze-option:hover {
+  background: var(--bg-hover);
+}
+
+.invite-card {
+  margin: 10px 16px 0 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-subtle);
+  border-left: 4px solid var(--brand);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.invite-card-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.invite-card-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--fg-primary);
+}
+
+.invite-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--fg-secondary);
+}
+
+.invite-card-meta span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.invite-card-org {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+
+.invite-card-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.thread-stack {
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  max-height: 220px;
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+
+.thread-item {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.thread-item:last-child {
+  border-bottom: none;
+}
+
+.thread-item-header {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 8px 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  color: var(--fg-primary);
+  text-align: left;
+  font-size: 12.5px;
+}
+
+.thread-item-header:hover {
+  background: var(--bg-hover);
+}
+
+.thread-item-sender {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.thread-item-snippet {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--fg-secondary);
+}
+
+.thread-item-date {
+  font-size: 11.5px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  margin-left: auto;
+}
+
+.thread-item-body {
+  padding: 6px 18px 12px 36px;
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  color: var(--fg-secondary);
+  background: var(--bg-surface);
 }

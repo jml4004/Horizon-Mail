@@ -5,6 +5,7 @@ import {
   CheckCheck,
   Filter,
   Flag,
+  FolderInput,
   MailCheck,
   MailOpen,
   RefreshCw,
@@ -37,6 +38,7 @@ interface MobileTopBarProps {
   onClearSelection: () => void;
   onToggleSelectAll: () => void;
   onBulkArchive: () => void;
+  onBulkMove: () => void;
   onBulkDelete: () => void;
   onBulkToggleRead: () => void;
   onBulkFlag: () => void;
@@ -64,6 +66,7 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
   onClearSelection,
   onToggleSelectAll,
   onBulkArchive,
+  onBulkMove,
   onBulkDelete,
   onBulkToggleRead,
   onBulkFlag,
@@ -116,6 +119,14 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
             title="Flag"
           >
             <Flag size={19} />
+          </button>
+          <button
+            className="mobile-icon-btn"
+            onClick={onBulkMove}
+            aria-label="Move selected to folder"
+            title="Move to folder"
+          >
+            <FolderInput size={19} />
           </button>
           <button
             className="mobile-icon-btn"

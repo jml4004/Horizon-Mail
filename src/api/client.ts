@@ -15,6 +15,7 @@ import type {
   SaveContactInput,
   StartOAuthInput,
   SyncResult,
+  UpdateCheckResult,
 } from "../types/mail";
 import { browserFallbackApi } from "./browserFallback";
 
@@ -34,16 +35,26 @@ const tauriApi = {
     invoke<Account>("start_oauth_signin", { input }),
   deleteAccount: (accountId: string) =>
     invoke<void>("delete_account", { accountId }),
+  updateAccountSignature: (accountId: string, signatureHtml: string) =>
+    invoke<void>("update_account_signature", { accountId, signatureHtml }),
   syncAccount: (accountId: string) =>
     invoke<SyncResult>("sync_account", { accountId }),
 
   listFolders: (accountId?: string) =>
     invoke<Folder[]>("list_folders", { accountId: accountId ?? null }),
+  createFolder: (accountId: string, name: string) =>
+    invoke<Folder>("create_folder", { accountId, name }),
+  emptyFolder: (folderId: string) =>
+    invoke<number>("empty_folder", { folderId }),
+  loadOlderMessages: (folderId: string, batchSize?: number) =>
+    invoke<number>("load_older_messages", { folderId, batchSize: batchSize ?? 40 }),
 
   listMessages: (filter: MessageFilter) =>
     invoke<MessageSummary[]>("list_messages", { filter }),
   getMessageDetail: (messageId: string) =>
     invoke<MessageDetail>("get_message_detail", { messageId }),
+  getThreadMessages: (accountId: string, threadId: string) =>
+    invoke<MessageDetail[]>("get_thread_messages", { accountId, threadId }),
   getAttachmentData: (attachmentId: string) =>
     invoke<[string, string, string]>("get_attachment_data", { attachmentId }),
   getMessageAttachments: (messageId: string) =>
@@ -68,6 +79,10 @@ const tauriApi = {
     invoke<void>("move_message", { messageId, targetFolderId }),
   deleteMessage: (messageId: string) =>
     invoke<boolean>("delete_message", { messageId }),
+  snoozeMessage: (messageId: string, untilIso: string | null) =>
+    invoke<void>("snooze_message", { messageId, untilIso }),
+  wakeDueSnoozedMessages: () =>
+    invoke<MessageSummary[]>("wake_due_snoozed_messages"),
 
   sendEmail: (input: ComposeEmailInput) =>
     invoke<string>("send_email", { input }),
@@ -79,15 +94,21 @@ const tauriApi = {
     invoke<CalendarEvent>("save_calendar_event", { input }),
   deleteCalendarEvent: (eventId: string) =>
     invoke<void>("delete_calendar_event", { eventId }),
+  syncGoogleCalendar: (accountId: string) =>
+    invoke<number>("sync_google_calendar", { accountId }),
 
   listContacts: () => invoke<Contact[]>("list_contacts"),
   saveContact: (input: SaveContactInput) =>
     invoke<Contact>("save_contact", { input }),
   deleteContact: (contactId: string) =>
     invoke<void>("delete_contact", { contactId }),
+  syncGoogleContacts: (accountId: string) =>
+    invoke<number>("sync_google_contacts", { accountId }),
 
   openExternalUrl: (url: string) =>
     invoke<void>("open_external_url", { url }),
+  checkForUpdates: () =>
+    invoke<UpdateCheckResult>("check_for_updates"),
 };
 
 export type MailApi = typeof tauriApi;

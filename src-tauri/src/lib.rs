@@ -1,5 +1,6 @@
 mod android_bg;
 mod commands;
+mod crypto;
 mod db;
 mod imap_client;
 mod models;
@@ -40,24 +41,34 @@ pub fn run() {
             commands::add_imap_account,
             commands::start_oauth_signin,
             commands::delete_account,
+            commands::update_account_signature,
             commands::sync_account,
             commands::list_folders,
+            commands::create_folder,
+            commands::empty_folder,
+            commands::load_older_messages,
             commands::list_messages,
             commands::get_message_detail,
+            commands::get_thread_messages,
             commands::get_attachment_data,
             commands::get_message_attachments,
             commands::update_message_flags,
             commands::move_message,
             commands::delete_message,
+            commands::snooze_message,
+            commands::wake_due_snoozed_messages,
             commands::send_email,
             commands::save_draft,
             commands::list_calendar_events,
             commands::save_calendar_event,
             commands::delete_calendar_event,
+            commands::sync_google_calendar,
             commands::list_contacts,
             commands::save_contact,
             commands::delete_contact,
+            commands::sync_google_contacts,
             commands::open_external_url,
+            commands::check_for_updates,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Horizon Mail");
