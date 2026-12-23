@@ -125,19 +125,47 @@ pub fn test_imap_connection(secrets: &AccountSecrets, oauth_token: Option<&str>)
     Ok(())
 }
 
-fn classify_folder(remote_name: &str) -> (&'static str, String, i64) {
+fn classify_folder(remote_name: &str, attrs: &[imap::types::NameAttribute<'_>]) -> (&'static str, String, i64) {
+    // 1. Check IMAP RFC 6154 SPECIAL-USE attributes first (works for Gmail/Outlook in any language)
+    for attr in attrs {
+        let dbg = format!("{attr:?}").to_lowercase();
+        if dbg.contains("trash") {
+            return ("trash", "Deleted Items".to_string(), 6);
+        }
+        if dbg.contains("junk") || dbg.contains("spam") {
+            return ("junk", "Junk Email".to_string(), 5);
+        }
+        if dbg.contains("drafts") {
+            return ("drafts", "Drafts".to_string(), 2);
+        }
+        if dbg.contains("sent") {
+            return ("sent", "Sent Items".to_string(), 3);
+        }
+        if dbg.contains("archive") || dbg.contains("all") {
+            return ("archive", "Archive".to_string(), 4);
+        }
+    }
+
+    // 2. Fallback to folder name heuristics (including common international Gmail/IMAP names)
     let lower = remote_name.to_lowercase();
     if lower == "inbox" {
         ("inbox", "Inbox".to_string(), 1)
-    } else if lower.contains("draft") {
+    } else if lower.contains("draft") || lower.contains("brouillon") || lower.contains("borrador") {
         ("drafts", "Drafts".to_string(), 2)
-    } else if lower.contains("sent") {
+    } else if lower.contains("sent") || lower.contains("envoy") || lower.contains("enviado") {
         ("sent", "Sent Items".to_string(), 3)
-    } else if lower.contains("archive") || lower.contains("all mail") {
+    } else if lower.contains("archive") || lower.contains("all mail") || lower.contains("tous les messages") {
         ("archive", "Archive".to_string(), 4)
-    } else if lower.contains("junk") || lower.contains("spam") {
+    } else if lower.contains("junk") || lower.contains("spam") || lower.contains("indésirable") || lower.contains("indesirable") {
         ("junk", "Junk Email".to_string(), 5)
-    } else if lower.contains("trash") || lower.contains("deleted") || lower.contains("bin") {
+    } else if lower.contains("trash")
+        || lower.contains("deleted")
+        || lower.contains("bin")
+        || lower.contains("corbeille")
+        || lower.contains("papelera")
+        || lower.contains("papierkorb")
+        || lower.contains("cestino")
+    {
         ("trash", "Deleted Items".to_string(), 6)
     } else {
         let display = remote_name
@@ -443,7 +471,7 @@ pub fn sync_imap_account(
             if remote.eq_ignore_ascii_case("[Gmail]") {
                 continue;
             }
-            let (role, display_name, sort_order) = classify_folder(&remote);
+            let (role, display_name, sort_order) = classify_folder(&remote, item.attributes());
             let fid = db.upsert_folder(account_id, &display_name, &remote, role, sort_order)?;
             if matches!(
                 role,

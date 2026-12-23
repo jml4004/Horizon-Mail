@@ -1454,6 +1454,7 @@
   position: relative;
   overflow: hidden;
   background: var(--bg-surface);
+  touch-action: pan-y;
 }
 
 .swipe-bg {

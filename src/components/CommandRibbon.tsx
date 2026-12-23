@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import {
   Archive,
   ChevronDown,
+  Clock,
   Flag,
   FolderInput,
   Forward,
@@ -26,6 +27,7 @@ interface CommandRibbonProps {
   onArchive: () => void;
   onJunk: () => void;
   onMoveTo: (folderId: string) => void;
+  onSnooze: (untilIso: string | null) => void;
   onReply: () => void;
   onReplyAll: () => void;
   onForward: () => void;
@@ -44,6 +46,7 @@ export const CommandRibbon: React.FC<CommandRibbonProps> = ({
   onArchive,
   onJunk,
   onMoveTo,
+  onSnooze,
   onReply,
   onReplyAll,
   onForward,
@@ -53,7 +56,23 @@ export const CommandRibbon: React.FC<CommandRibbonProps> = ({
   onSync,
 }) => {
   const [moveOpen, setMoveOpen] = useState(false);
+  const [snoozeOpen, setSnoozeOpen] = useState(false);
   const disabled = !selectedMessage;
+
+  const snoozePreset = (preset: "later" | "tomorrow" | "next_week"): string => {
+    const d = new Date();
+    if (preset === "later") {
+      d.setHours(d.getHours() + 3);
+    } else if (preset === "tomorrow") {
+      d.setDate(d.getDate() + 1);
+      d.setHours(8, 0, 0, 0);
+    } else {
+      const daysUntilMon = ((8 - d.getDay()) % 7) || 7;
+      d.setDate(d.getDate() + daysUntilMon);
+      d.setHours(8, 0, 0, 0);
+    }
+    return d.toISOString();
+  };
 
   return (
     <div className="command-ribbon" role="toolbar" aria-label="Mail actions">
@@ -102,6 +121,65 @@ export const CommandRibbon: React.FC<CommandRibbonProps> = ({
                 {f.name}
               </button>
             ))}
+          </div>
+        )}
+      </div>
+
+      <div className="ribbon-dropdown-wrap">
+        <button
+          className="ribbon-btn"
+          disabled={disabled}
+          onClick={() => setSnoozeOpen((v) => !v)}
+          title="Snooze message"
+          style={selectedMessage?.snoozedUntil ? { color: "var(--brand)" } : undefined}
+        >
+          <Clock size={15} />
+          Snooze
+          <ChevronDown size={13} />
+        </button>
+        {snoozeOpen && !disabled && (
+          <div className="dropdown-menu" onMouseLeave={() => setSnoozeOpen(false)}>
+            {selectedMessage?.snoozedUntil ? (
+              <button
+                className="dropdown-item"
+                onClick={() => {
+                  onSnooze(null);
+                  setSnoozeOpen(false);
+                }}
+              >
+                Unsnooze now
+              </button>
+            ) : (
+              <>
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    onSnooze(snoozePreset("later"));
+                    setSnoozeOpen(false);
+                  }}
+                >
+                  Later today (+3h)
+                </button>
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    onSnooze(snoozePreset("tomorrow"));
+                    setSnoozeOpen(false);
+                  }}
+                >
+                  Tomorrow, 8:00 AM
+                </button>
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    onSnooze(snoozePreset("next_week"));
+                    setSnoozeOpen(false);
+                  }}
+                >
+                  Next week, Mon 8:00 AM
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>

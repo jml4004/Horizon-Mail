@@ -1,7 +1,7 @@
 {
   "name": "horizon-mail",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Cross-platform Outlook-inspired email client built with TypeScript, React, and Tauri v2",
   "type": "module",
   "scripts": {

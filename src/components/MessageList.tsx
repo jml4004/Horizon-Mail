@@ -98,6 +98,7 @@ export const MessageList: React.FC<MessageListProps> = ({
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const pullStartRef = useRef<{ x: number; y: number; active: boolean } | null>(null);
+  const swipeDxRef = useRef(0);
 
   const touchStartRef = useRef<{
     x: number;
@@ -231,6 +232,7 @@ export const MessageList: React.FC<MessageListProps> = ({
     }
     if (start.locked === "h") {
       const clamped = Math.max(-130, Math.min(130, dx));
+      swipeDxRef.current = clamped;
       setSwipeDx(clamped);
     }
   };
@@ -239,7 +241,13 @@ export const MessageList: React.FC<MessageListProps> = ({
     clearLongPress();
     const start = touchStartRef.current;
     touchStartRef.current = null;
-    if (!isMobile || !start || start.id !== msg.id) return;
+    const finalDx = swipeDxRef.current;
+    swipeDxRef.current = 0;
+    if (!isMobile || !start || start.id !== msg.id) {
+      setSwipingId(null);
+      setSwipeDx(0);
+      return;
+    }
 
     if (!isSelectionMode && !longPressTriggeredRef.current && start.locked === "h") {
       const dispatchSwipe = (action: string) => {
@@ -248,9 +256,9 @@ export const MessageList: React.FC<MessageListProps> = ({
         else if (action === "toggle_read") onQuickToggleRead(msg);
         else if (action === "flag") onQuickToggleFlag(msg);
       };
-      if (swipeDx <= -SWIPE_THRESHOLD && swipeLeftAction !== "none") {
+      if (finalDx <= -SWIPE_THRESHOLD && swipeLeftAction !== "none") {
         dispatchSwipe(swipeLeftAction);
-      } else if (swipeDx >= SWIPE_THRESHOLD && swipeRightAction !== "none") {
+      } else if (finalDx >= SWIPE_THRESHOLD && swipeRightAction !== "none") {
         dispatchSwipe(swipeRightAction);
       }
     }
@@ -292,6 +300,7 @@ export const MessageList: React.FC<MessageListProps> = ({
     clearLongPress();
     touchStartRef.current = null;
     pullStartRef.current = null;
+    swipeDxRef.current = 0;
     setPullDistance(0);
     setSwipingId(null);
     setSwipeDx(0);
@@ -621,6 +630,15 @@ export const MessageList: React.FC<MessageListProps> = ({
                       >
                         <Pin size={13} />
                       </button>
+                      {onQuickArchive && (
+                        <button
+                          className="quick-icon-btn"
+                          title="Archive"
+                          onClick={() => onQuickArchive(msg)}
+                        >
+                          <Archive size={13} />
+                        </button>
+                      )}
                       <button
                         className="quick-icon-btn"
                         title="Delete"

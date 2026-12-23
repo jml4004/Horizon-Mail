@@ -473,26 +473,80 @@ export const App: React.FC = () => {
     [refreshMessages, showToast]
   );
 
+  const expandThreadTargetIds = useCallback(
+    (msgId: string, expandThread: boolean): { id: string; folderId: string }[] => {
+      const target = messages.find((m) => m.id === msgId);
+      if (!target) return [{ id: msgId, folderId: "" }];
+      if (
+        expandThread &&
+        settings.conversationView &&
+        !searchQuery.trim() &&
+        currentFolder?.role !== "drafts" &&
+        !isSnoozedView &&
+        target.threadId
+      ) {
+        const group = messages.filter(
+          (m) =>
+            m.accountId === target.accountId &&
+            m.threadId === target.threadId &&
+            m.folderId === target.folderId
+        );
+        if (group.length > 0) {
+          return group.map((m) => ({ id: m.id, folderId: m.folderId }));
+        }
+      }
+      return [{ id: target.id, folderId: target.folderId }];
+    },
+    [messages, settings.conversationView, searchQuery, currentFolder?.role, isSnoozedView]
+  );
+
   const handleDeleteMessage = useCallback(
-    async (msgId: string) => {
-      const existing = messages.find((m) => m.id === msgId);
-      const originalFolderId = existing?.folderId;
-      const permanent = await mailApi.deleteMessage(msgId);
-      await Promise.all([refreshMessages(), refreshFoldersOnly()]);
-      if (!permanent && originalFolderId) {
-        showToast("Message moved to Deleted Items.", {
-          undoLabel: "Undo",
-          onUndo: async () => {
-            await mailApi.moveMessage(msgId, originalFolderId);
-            await Promise.all([refreshMessages(), refreshFoldersOnly()]);
-            showToast("Message restored.");
-          },
-        });
-      } else {
-        showToast("Message permanently deleted.");
+    async (msgId: string, deleteWholeThread = false) => {
+      try {
+        const targets = expandThreadTargetIds(msgId, deleteWholeThread);
+        let permanentCount = 0;
+        const movedOriginals: { id: string; folderId: string }[] = [];
+        for (const t of targets) {
+          const permanent = await mailApi.deleteMessage(t.id);
+          if (permanent) {
+            permanentCount += 1;
+          } else if (t.folderId) {
+            movedOriginals.push(t);
+          }
+        }
+        await Promise.all([refreshMessages(), refreshFoldersOnly()]);
+        if (movedOriginals.length > 0) {
+          showToast(
+            movedOriginals.length > 1
+              ? `Moved ${movedOriginals.length} messages to Deleted Items.`
+              : "Message moved to Deleted Items.",
+            {
+              undoLabel: "Undo",
+              onUndo: async () => {
+                try {
+                  for (const item of movedOriginals) {
+                    await mailApi.moveMessage(item.id, item.folderId);
+                  }
+                  await Promise.all([refreshMessages(), refreshFoldersOnly()]);
+                  showToast("Message restored.");
+                } catch (err) {
+                  showToast(`Undo failed: ${String(err)}`);
+                }
+              },
+            }
+          );
+        } else if (permanentCount > 0) {
+          showToast(
+            permanentCount > 1
+              ? `Permanently deleted ${permanentCount} messages.`
+              : "Message permanently deleted."
+          );
+        }
+      } catch (err) {
+        showToast(`Delete failed: ${String(err)}`, { durationMs: 5500 });
       }
     },
-    [messages, refreshMessages, refreshFoldersOnly, showToast]
+    [expandThreadTargetIds, refreshMessages, refreshFoldersOnly, showToast]
   );
 
   const handleToggleSelectId = useCallback((id: string) => {
@@ -513,40 +567,56 @@ export const App: React.FC = () => {
 
   const handleBulkDelete = useCallback(async () => {
     if (selectedIds.length === 0) return;
-    const ids = [...selectedIds];
-    const originals = ids
-      .map((id) => {
-        const m = messages.find((x) => x.id === id);
-        return m ? { id, folderId: m.folderId } : null;
-      })
-      .filter((x): x is { id: string; folderId: string } => Boolean(x));
-    setSelectedIds([]);
-    let permanentCount = 0;
-    for (const id of ids) {
-      const perm = await mailApi.deleteMessage(id);
-      if (perm) permanentCount += 1;
-    }
-    await Promise.all([refreshMessages(), refreshFoldersOnly()]);
-    if (permanentCount === ids.length) {
-      showToast(
-        `Permanently deleted ${ids.length} ${ids.length === 1 ? "message" : "messages"}.`
-      );
-    } else {
-      showToast(
-        `Moved ${ids.length} ${ids.length === 1 ? "message" : "messages"} to Deleted Items.`,
-        {
-          undoLabel: "Undo",
-          onUndo: async () => {
-            for (const item of originals) {
-              await mailApi.moveMessage(item.id, item.folderId);
-            }
-            await Promise.all([refreshMessages(), refreshFoldersOnly()]);
-            showToast("Messages restored.");
-          },
+    try {
+      const seen = new Set<string>();
+      const targets: { id: string; folderId: string }[] = [];
+      for (const id of selectedIds) {
+        for (const t of expandThreadTargetIds(id, true)) {
+          if (!seen.has(t.id)) {
+            seen.add(t.id);
+            targets.push(t);
+          }
         }
-      );
+      }
+      setSelectedIds([]);
+      let permanentCount = 0;
+      const movedOriginals: { id: string; folderId: string }[] = [];
+      for (const t of targets) {
+        const perm = await mailApi.deleteMessage(t.id);
+        if (perm) {
+          permanentCount += 1;
+        } else if (t.folderId) {
+          movedOriginals.push(t);
+        }
+      }
+      await Promise.all([refreshMessages(), refreshFoldersOnly()]);
+      if (permanentCount === targets.length) {
+        showToast(
+          `Permanently deleted ${targets.length} ${targets.length === 1 ? "message" : "messages"}.`
+        );
+      } else {
+        showToast(
+          `Moved ${targets.length} ${targets.length === 1 ? "message" : "messages"} to Deleted Items.`,
+          {
+            undoLabel: "Undo",
+            onUndo: async () => {
+              try {
+                for (const item of movedOriginals) {
+                  await mailApi.moveMessage(item.id, item.folderId);
+                }
+                await Promise.all([refreshMessages(), refreshFoldersOnly()]);
+                showToast("Messages restored.");
+              } catch (err) {
+                showToast(`Undo failed: ${String(err)}`);
+              }
+            },
+          }
+        );
+      }
+    } catch (err) {
+      showToast(`Delete failed: ${String(err)}`, { durationMs: 5500 });
     }
-  }, [selectedIds, messages, refreshMessages, refreshFoldersOnly, showToast]);
+  }, [selectedIds, expandThreadTargetIds, refreshMessages, refreshFoldersOnly, showToast]);
 
   const handleBulkArchive = useCallback(async () => {
     if (selectedIds.length === 0) return;
@@ -973,14 +1043,38 @@ export const App: React.FC = () => {
         showToast("Marked as read.");
       },
       onDelete: async (messageId) => {
-        const permanent = await mailApi.deleteMessage(messageId);
-        await Promise.all([
-          refreshMessagesRef.current(),
-          refreshFoldersRef.current(),
-        ]);
-        showToast(
-          permanent ? "Message permanently deleted." : "Message moved to Deleted Items."
-        );
+        try {
+          let origFolderId: string | null = null;
+          try {
+            const d = await mailApi.getMessageDetail(messageId);
+            origFolderId = d.summary.folderId;
+          } catch {
+            // Message may already be deleted
+          }
+          const permanent = await mailApi.deleteMessage(messageId);
+          await Promise.all([
+            refreshMessagesRef.current(),
+            refreshFoldersRef.current(),
+          ]);
+          if (!permanent && origFolderId) {
+            const restoreFolderId = origFolderId;
+            showToast("Message moved to Deleted Items.", {
+              undoLabel: "Undo",
+              onUndo: async () => {
+                await mailApi.moveMessage(messageId, restoreFolderId);
+                await Promise.all([
+                  refreshMessagesRef.current(),
+                  refreshFoldersRef.current(),
+                ]);
+                showToast("Message restored.");
+              },
+            });
+          } else {
+            showToast("Message permanently deleted.");
+          }
+        } catch (err) {
+          showToast(`Delete failed: ${String(err)}`);
+        }
       },
       onOpen: (messageId, folderId) => {
         setActiveModule("mail");
@@ -1346,9 +1440,26 @@ export const App: React.FC = () => {
                   }
                   onMoveTo={async (targetFolderId) => {
                     if (!selectedSummary) return;
-                    await mailApi.moveMessage(selectedSummary.id, targetFolderId);
-                    await Promise.all([refreshMessages(), refreshFoldersOnly()]);
-                    showToast("Message moved.");
+                    try {
+                      const origFolderId = selectedSummary.folderId;
+                      await mailApi.moveMessage(selectedSummary.id, targetFolderId);
+                      await Promise.all([refreshMessages(), refreshFoldersOnly()]);
+                      showToast("Message moved.", {
+                        undoLabel: "Undo",
+                        onUndo: async () => {
+                          await mailApi.moveMessage(selectedSummary.id, origFolderId);
+                          await Promise.all([refreshMessages(), refreshFoldersOnly()]);
+                          showToast("Move undone.");
+                        },
+                      });
+                    } catch (err) {
+                      showToast(`Move failed: ${String(err)}`);
+                    }
+                  }}
+                  onSnooze={(untilIso) => {
+                    if (selectedDetail) {
+                      handleSnoozeMessage(selectedDetail, untilIso);
+                    }
                   }}
                   onReply={() => handleReply(selectedDetail)}
                   onReplyAll={() => handleReplyAll(selectedDetail)}
@@ -1435,7 +1546,7 @@ export const App: React.FC = () => {
                       onQuickToggleFlag={handleToggleFlag}
                       onQuickTogglePin={handleTogglePin}
                       onQuickArchive={(m) => handleMoveToRole(m, "archive", "Archive")}
-                      onQuickDelete={(m) => handleDeleteMessage(m.id)}
+                      onQuickDelete={(m) => handleDeleteMessage(m.id, true)}
                     />
                   )}
 

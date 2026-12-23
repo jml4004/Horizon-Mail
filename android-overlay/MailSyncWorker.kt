@@ -98,11 +98,12 @@ class MailSyncWorker(
       piFlags
     )
 
-    // Action 2: Delete silently in background
+    // Action 2: Delete in background with Moved-to-Trash + Undo warning notification
     val deleteIntent = Intent(applicationContext, NotificationActionReceiver::class.java).apply {
       action = NotificationActionReceiver.ACTION_DELETE
       putExtra(NotificationActionReceiver.EXTRA_MESSAGE_ID, messageId)
       putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
+      putExtra(NotificationActionReceiver.EXTRA_SUBJECT, subject)
     }
     val deletePendingIntent = PendingIntent.getBroadcast(
       applicationContext,

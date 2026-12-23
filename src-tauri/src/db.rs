@@ -641,8 +641,25 @@ impl Database {
         account_id: &str,
         role: &str,
     ) -> Result<Option<Folder>, String> {
-        let folders = self.list_folders(Some(account_id))?;
-        Ok(folders.into_iter().find(|f| f.role == role))
+        let mut matches: Vec<Folder> = self
+            .list_folders(Some(account_id))?
+            .into_iter()
+            .filter(|f| f.role == role)
+            .collect();
+        if matches.len() <= 1 {
+            return Ok(matches.into_iter().next());
+        }
+        // Prefer real server-discovered folders (e.g. "[Gmail]/Trash") or non-empty folders
+        // over empty local default placeholders ("Trash", "Archive", "Junk", "Sent", "Drafts").
+        let is_placeholder = |f: &Folder| {
+            f.total_count == 0
+                && matches!(
+                    f.remote_name.as_str(),
+                    "Trash" | "Archive" | "Junk" | "Sent" | "Drafts"
+                )
+        };
+        matches.sort_by_key(|f| (is_placeholder(f), -f.total_count));
+        Ok(matches.into_iter().next())
     }
 
     pub fn get_folder(&self, folder_id: &str) -> Result<Folder, String> {
@@ -753,6 +770,35 @@ impl Database {
                 )
                 .map_err(|e| e.to_string())?;
                 return Ok((eid, false));
+            }
+
+            // Re-bind a locally moved message (whose remote_uid was cleared on move) by Message-ID
+            if let Some(mid) = message_id.filter(|s| !s.trim().is_empty()) {
+                let moved_match: Option<String> = conn
+                    .query_row(
+                        "SELECT id FROM messages
+                         WHERE folder_id = ?1 AND message_id = ?2 AND remote_uid IS NULL
+                         LIMIT 1",
+                        params![folder_id, mid],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                if let Some(eid) = moved_match {
+                    conn.execute(
+                        "UPDATE messages
+                         SET remote_uid = ?1, is_read = ?2, is_flagged = ?3
+                         WHERE id = ?4",
+                        params![
+                            uid as i64,
+                            if is_read { 1 } else { 0 },
+                            if is_flagged { 1 } else { 0 },
+                            eid
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    return Ok((eid, false));
+                }
             }
         }
 
@@ -1367,8 +1413,10 @@ impl Database {
 
     pub fn move_message(&self, message_id: &str, target_folder_id: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        // Clear remote_uid when moving between folders because IMAP UIDs are per-folder
+        // and keeping the source UID causes UNIQUE(folder_id, remote_uid) collisions.
         conn.execute(
-            "UPDATE messages SET folder_id = ?1 WHERE id = ?2",
+            "UPDATE messages SET folder_id = ?1, remote_uid = NULL, snoozed_until = NULL WHERE id = ?2",
             params![target_folder_id, message_id],
         )
         .map_err(|e| e.to_string())?;
@@ -2066,5 +2114,108 @@ mod tests {
             })
             .unwrap();
         assert!(remaining.is_empty());
+    }
+
+    #[test]
+    fn move_to_trash_succeeds_even_when_remote_uid_collides() {
+        let db = in_memory_db();
+        seed::seed_demo_data_if_empty(&db).unwrap();
+        let inbox = db
+            .find_folder_by_role("demo-outlook-account", "inbox")
+            .unwrap()
+            .unwrap();
+        let trash = db
+            .find_folder_by_role("demo-outlook-account", "trash")
+            .unwrap()
+            .unwrap();
+
+        // Both Inbox and Trash contain a message with remote_uid = 42 (common in IMAP/Gmail)
+        let inbox_msg_id = db
+            .insert_message(
+                "demo-outlook-account",
+                &inbox.id,
+                Some(42),
+                Some("<uid42-inbox@example.com>"),
+                "t-42",
+                "Sender A",
+                "a@example.com",
+                &[],
+                &[],
+                &[],
+                "Inbox UID 42",
+                "Hello",
+                "<p>Hello</p>",
+                "Hello",
+                "2026-12-20T10:00:00Z",
+                false,
+                false,
+                false,
+                true,
+                &[],
+                &[],
+            )
+            .unwrap();
+
+        let _trash_msg_id = db
+            .insert_message(
+                "demo-outlook-account",
+                &trash.id,
+                Some(42),
+                Some("<uid42-trash@example.com>"),
+                "t-42-old",
+                "Sender B",
+                "b@example.com",
+                &[],
+                &[],
+                &[],
+                "Trash UID 42",
+                "Old",
+                "<p>Old</p>",
+                "Old",
+                "2026-12-19T10:00:00Z",
+                true,
+                false,
+                false,
+                true,
+                &[],
+                &[],
+            )
+            .unwrap();
+
+        // Previously this threw UNIQUE constraint failed: messages.folder_id, messages.remote_uid
+        db.move_message(&inbox_msg_id, &trash.id).unwrap();
+        let detail = db.get_message_detail(&inbox_msg_id).unwrap();
+        assert_eq!(detail.summary.folder_id, trash.id);
+        assert_eq!(detail.summary.remote_uid, None);
+
+        // Next sync of Trash with its new server UID (99) re-binds the existing row instead of duplicating
+        let (rebound_id, is_new) = db
+            .upsert_message_with_status(
+                "demo-outlook-account",
+                &trash.id,
+                Some(99),
+                Some("<uid42-inbox@example.com>"),
+                "t-42",
+                "Sender A",
+                "a@example.com",
+                &[],
+                &[],
+                &[],
+                "Inbox UID 42",
+                "Hello",
+                "<p>Hello</p>",
+                "Hello",
+                "2026-12-20T10:00:00Z",
+                false,
+                false,
+                false,
+                true,
+                &[],
+                &[],
+            )
+            .unwrap();
+        assert_eq!(rebound_id, inbox_msg_id);
+        assert!(!is_new);
+        assert_eq!(db.get_message_detail(&inbox_msg_id).unwrap().summary.remote_uid, Some(99));
     }
 }

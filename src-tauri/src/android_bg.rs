@@ -100,17 +100,55 @@ pub fn sync_new_mail_json(data_dir: &Path) -> String {
     serde_json::to_string(&top).unwrap_or_else(|_| "[]".to_string())
 }
 
-/// Executes a Mark-as-Read or Delete action triggered from a background Android notification,
+/// Executes a Mark-as-Read, Delete, or Restore action triggered from a background Android notification,
 /// updating both SQLite and the remote IMAP server without needing the UI open.
+/// Returns a non-empty status/metadata string on success (for "delete", returns the original `folder_id`
+/// so the Android notification can offer an immediate Undo button).
 pub fn handle_notification_action(
     data_dir: &Path,
     action: &str,
     message_id: &str,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let db_path = data_dir.join("horizon_mail.db");
     let db = Database::open(&db_path)?;
+
+    if action == "restore" {
+        let Some((msg_id, orig_folder_id)) = message_id.split_once('|') else {
+            return Err("Invalid restore payload".to_string());
+        };
+        let detail = db.get_message_detail(msg_id)?;
+        let current_folder = db.get_folder(&detail.summary.folder_id)?;
+        let target_folder = db.get_folder(orig_folder_id)?;
+        let secrets = db.get_account_secrets(&detail.summary.account_id)?;
+
+        db.move_message(msg_id, orig_folder_id)?;
+
+        if let Some(uid) = detail.summary.remote_uid {
+            if secrets.account.auth_type != "demo" {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| format!("Tokio runtime init failed: {e}"))?;
+                let token = if secrets.account.auth_type == "oauth2" {
+                    rt.block_on(oauth::ensure_valid_access_token(&db, &secrets))
+                        .ok()
+                } else {
+                    None
+                };
+                let _ = imap_client::move_remote_message(
+                    &secrets,
+                    token.as_deref(),
+                    &current_folder.remote_name,
+                    &target_folder.remote_name,
+                    uid,
+                );
+            }
+        }
+        return Ok("restored".to_string());
+    }
+
     let detail = db.get_message_detail(message_id)?;
     let current_folder = db.get_folder(&detail.summary.folder_id)?;
     let secrets = db.get_account_secrets(&detail.summary.account_id)?;
@@ -142,7 +180,7 @@ pub fn handle_notification_action(
                     );
                 }
             }
-            Ok(())
+            Ok("read".to_string())
         }
         "delete" => {
             let maybe_trash = db.find_folder_by_role(&detail.summary.account_id, "trash")?;
@@ -172,9 +210,13 @@ pub fn handle_notification_action(
                     }
                 }
             }
-            Ok(())
+            if permanent {
+                Ok("permanent".to_string())
+            } else {
+                Ok(current_folder.id)
+            }
         }
-        _ => Ok(()),
+        _ => Ok("ok".to_string()),
     }
 }
 
@@ -208,8 +250,8 @@ pub extern "system" fn Java_com_horizonmail_desktop_NotificationActionReceiver_n
     data_dir: jni::objects::JString<'local>,
     action: jni::objects::JString<'local>,
     message_id: jni::objects::JString<'local>,
-) -> jni::sys::jboolean {
-    let ok = (|| -> Result<(), String> {
+) -> jni::sys::jstring {
+    let result = (|| -> Result<String, String> {
         let dir_s: String = env
             .get_string(&data_dir)
             .map_err(|e| e.to_string())?
@@ -221,11 +263,10 @@ pub extern "system" fn Java_com_horizonmail_desktop_NotificationActionReceiver_n
             .into();
         handle_notification_action(Path::new(&dir_s), &act_s, &msg_s)
     })()
-    .is_ok();
+    .unwrap_or_default();
 
-    if ok {
-        jni::sys::JNI_TRUE
-    } else {
-        jni::sys::JNI_FALSE
+    match env.new_string(result) {
+        Ok(jstr) => jstr.into_raw(),
+        Err(_) => std::ptr::null_mut(),
     }
 }
