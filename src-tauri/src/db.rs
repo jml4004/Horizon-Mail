@@ -196,6 +196,15 @@ impl Database {
             "CREATE INDEX IF NOT EXISTS idx_messages_snoozed ON messages(snoozed_until) WHERE snoozed_until IS NOT NULL",
             [],
         );
+        let _ = conn.execute(
+            "CREATE TABLE IF NOT EXISTS suppressed_uids (
+                account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+                remote_uid INTEGER NOT NULL,
+                PRIMARY KEY (folder_id, remote_uid)
+            )",
+            [],
+        );
         Ok(())
     }
 
@@ -244,6 +253,7 @@ impl Database {
             swipe_left_action: get_val("swipe_left_action", "delete"),
             swipe_right_action: get_val("swipe_right_action", "toggle_read"),
             biometric_lock_enabled: get_val("biometric_lock_enabled", "false") == "true",
+            delete_behavior: get_val("delete_behavior", "trash"),
             microsoft_client_id: get_non_empty("microsoft_client_id", BUNDLED_MICROSOFT_CLIENT_ID),
             microsoft_tenant_id: get_non_empty("microsoft_tenant_id", default_tenant),
             google_client_id: get_non_empty("google_client_id", BUNDLED_GOOGLE_CLIENT_ID),
@@ -293,6 +303,7 @@ impl Database {
                     "false".to_string()
                 },
             ),
+            ("delete_behavior", settings.delete_behavior.clone()),
             ("microsoft_client_id", settings.microsoft_client_id.trim().to_string()),
             (
                 "microsoft_tenant_id",
@@ -461,6 +472,36 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn update_account_profile(
+        &self,
+        account_id: &str,
+        display_name: &str,
+        color: &str,
+    ) -> Result<Account, String> {
+        let trimmed_name = display_name.trim();
+        if trimmed_name.is_empty() {
+            return Err("Account name cannot be empty.".to_string());
+        }
+        let clean_color = if color.trim().starts_with('#') && color.trim().len() == 7 {
+            color.trim().to_string()
+        } else {
+            "#0F6CBD".to_string()
+        };
+        {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            let updated = conn
+                .execute(
+                    "UPDATE accounts SET display_name = ?1, color = ?2 WHERE id = ?3",
+                    params![trimmed_name, clean_color, account_id],
+                )
+                .map_err(|e| e.to_string())?;
+            if updated == 0 {
+                return Err("Account not found.".to_string());
+            }
+        }
+        Ok(self.get_account_secrets(account_id)?.account)
     }
 
     pub fn update_account_tokens(
@@ -1423,6 +1464,39 @@ impl Database {
         Ok(())
     }
 
+    pub fn suppress_remote_uid(
+        &self,
+        account_id: &str,
+        folder_id: &str,
+        remote_uid: u32,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR IGNORE INTO suppressed_uids (account_id, folder_id, remote_uid)
+             VALUES (?1, ?2, ?3)",
+            params![account_id, folder_id, remote_uid as i64],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn is_remote_uid_suppressed(
+        &self,
+        folder_id: &str,
+        remote_uid: u32,
+    ) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM suppressed_uids WHERE folder_id = ?1 AND remote_uid = ?2",
+                params![folder_id, remote_uid as i64],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        Ok(found.is_some())
+    }
+
     pub fn delete_message_permanently(&self, message_id: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM messages_fts WHERE message_pk = ?1", [message_id])
@@ -1971,8 +2045,17 @@ mod tests {
 
         db.update_account_signature(&acc_id, "<p>Updated Sig</p>")
             .unwrap();
+        let updated = db
+            .update_account_profile(&acc_id, "Work Mail", "#8764B8")
+            .unwrap();
+        assert_eq!(updated.display_name, "Work Mail");
+        assert_eq!(updated.color, "#8764B8");
+        assert!(db.update_account_profile(&acc_id, "   ", "#107C10").is_err());
+
         let reloaded = db.get_account_secrets(&acc_id).unwrap();
         assert_eq!(reloaded.account.signature_html, "<p>Updated Sig</p>");
+        assert_eq!(reloaded.account.display_name, "Work Mail");
+        assert_eq!(reloaded.account.color, "#8764B8");
     }
 
     #[test]
@@ -2217,5 +2300,17 @@ mod tests {
         assert_eq!(rebound_id, inbox_msg_id);
         assert!(!is_new);
         assert_eq!(db.get_message_detail(&inbox_msg_id).unwrap().summary.remote_uid, Some(99));
+
+        // Verify delete_behavior persistence and local-only UID suppression
+        let mut s = db.get_settings().unwrap();
+        assert_eq!(s.delete_behavior, "trash");
+        s.delete_behavior = "server_permanent".to_string();
+        let saved = db.save_settings(&s).unwrap();
+        assert_eq!(saved.delete_behavior, "server_permanent");
+
+        assert!(!db.is_remote_uid_suppressed(&inbox.id, 777).unwrap());
+        db.suppress_remote_uid("demo-outlook-account", &inbox.id, 777)
+            .unwrap();
+        assert!(db.is_remote_uid_suppressed(&inbox.id, 777).unwrap());
     }
 }

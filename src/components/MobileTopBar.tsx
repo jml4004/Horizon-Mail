@@ -195,7 +195,12 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
       <div className="mobile-title-block" onClick={onOpenDrawer}>
         <div className="mobile-title">{title}</div>
         {activeAccount && (
-          <div className="mobile-subtitle">{activeAccount.email}</div>
+          <div className="mobile-subtitle">
+            {activeAccount.displayName &&
+            activeAccount.displayName !== activeAccount.email
+              ? `${activeAccount.displayName} · ${activeAccount.email}`
+              : activeAccount.email}
+          </div>
         )}
       </div>
 

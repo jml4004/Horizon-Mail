@@ -55,6 +55,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   swipeLeftAction: "delete",
   swipeRightAction: "toggle_read",
   biometricLockEnabled: false,
+  deleteBehavior: "trash",
   microsoftClientId: "",
   microsoftTenantId: "common",
   googleClientId: "",
@@ -1758,6 +1759,16 @@ export const App: React.FC = () => {
             const updatedAccounts = await mailApi.listAccounts();
             setAccounts(updatedAccounts);
             showToast("Account signature saved.");
+          }}
+          onUpdateAccountProfile={async (accountId, displayName, color) => {
+            try {
+              await mailApi.updateAccountProfile(accountId, displayName, color);
+              const updatedAccounts = await mailApi.listAccounts();
+              setAccounts(updatedAccounts);
+              showToast(`Updated account "${displayName}".`);
+            } catch (err) {
+              showToast(`Could not update account: ${String(err)}`);
+            }
           }}
           onDeleteAccount={handleDeleteAccount}
           onOpenAddAccount={() => setAddAccountOpen(true)}

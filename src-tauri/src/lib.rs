@@ -42,6 +42,7 @@ pub fn run() {
             commands::start_oauth_signin,
             commands::delete_account,
             commands::update_account_signature,
+            commands::update_account_profile,
             commands::sync_account,
             commands::list_folders,
             commands::create_folder,

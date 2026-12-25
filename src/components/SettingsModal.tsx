@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Fingerprint,
   KeyRound,
+  Palette,
   Pencil,
   Plus,
   RefreshCw,
@@ -15,6 +16,19 @@ import {
 } from "lucide-react";
 import type { Account, AppSettings, UpdateCheckResult } from "../types/mail";
 
+const ACCOUNT_COLOR_SWATCHES = [
+  "#0F6CBD",
+  "#D13438",
+  "#107C10",
+  "#8764B8",
+  "#CA5010",
+  "#038387",
+  "#C239B3",
+  "#C19C00",
+  "#4F6BED",
+  "#5C6B73",
+];
+
 interface SettingsModalProps {
   settings: AppSettings;
   accounts: Account[];
@@ -22,6 +36,11 @@ interface SettingsModalProps {
   onClose: () => void;
   onSaveSettings: (s: AppSettings) => Promise<void>;
   onSaveAccountSignature: (accountId: string, signatureHtml: string) => Promise<void>;
+  onUpdateAccountProfile: (
+    accountId: string,
+    displayName: string,
+    color: string
+  ) => Promise<void>;
   onDeleteAccount: (accountId: string) => Promise<void>;
   onOpenAddAccount: () => void;
   onSendTestNotification: () => Promise<void>;
@@ -36,6 +55,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   onSaveSettings,
   onSaveAccountSignature,
+  onUpdateAccountProfile,
   onDeleteAccount,
   onOpenAddAccount,
   onSendTestNotification,
@@ -49,6 +69,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  const [profileDrafts, setProfileDrafts] = useState<
+    Record<string, { displayName: string; color: string }>
+  >(() => {
+    const map: Record<string, { displayName: string; color: string }> = {};
+    for (const a of accounts) {
+      map[a.id] = { displayName: a.displayName, color: a.color || "#0F6CBD" };
+    }
+    return map;
+  });
+  const [savingProfileId, setSavingProfileId] = useState<string | null>(null);
   const [editingSigAccountId, setEditingSigAccountId] = useState<string | null>(null);
   const [sigDrafts, setSigDrafts] = useState<Record<string, string>>(() => {
     const map: Record<string, string> = {};
@@ -163,21 +194,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              <div className="form-row">
-                <label className="form-label">Background Auto-Sync Interval</label>
-                <select
-                  className="form-select"
-                  value={draft.autoSyncMinutes}
-                  onChange={(e) =>
-                    setDraft({ ...draft, autoSyncMinutes: Number(e.target.value) })
-                  }
-                >
-                  <option value={0}>Manual only</option>
-                  <option value={2}>Every 2 minutes</option>
-                  <option value={5}>Every 5 minutes (Recommended)</option>
-                  <option value={15}>Every 15 minutes</option>
-                  <option value={30}>Every 30 minutes</option>
-                </select>
+              <div className="form-grid-2">
+                <div className="form-row">
+                  <label className="form-label">Background Auto-Sync Interval</label>
+                  <select
+                    className="form-select"
+                    value={draft.autoSyncMinutes}
+                    onChange={(e) =>
+                      setDraft({ ...draft, autoSyncMinutes: Number(e.target.value) })
+                    }
+                  >
+                    <option value={0}>Manual only</option>
+                    <option value={2}>Every 2 minutes</option>
+                    <option value={5}>Every 5 minutes (Recommended)</option>
+                    <option value={15}>Every 15 minutes</option>
+                    <option value={30}>Every 30 minutes</option>
+                  </select>
+                </div>
+
+                <div className="form-row">
+                  <label className="form-label">When Deleting an Email</label>
+                  <select
+                    className="form-select"
+                    value={draft.deleteBehavior || "trash"}
+                    onChange={(e) =>
+                      setDraft({ ...draft, deleteBehavior: e.target.value })
+                    }
+                  >
+                    <option value="trash">Move to Trash (sync with server)</option>
+                    <option value="server_permanent">
+                      Delete permanently from server immediately
+                    </option>
+                    <option value="local_only">
+                      Delete locally only (keep copy on server)
+                    </option>
+                  </select>
+                </div>
               </div>
 
               <div
@@ -499,7 +551,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               {accounts.map((acc) => {
+                const isEditingProfile = editingProfileId === acc.id;
                 const isEditingSig = editingSigAccountId === acc.id;
+                const prof = profileDrafts[acc.id] ?? {
+                  displayName: acc.displayName,
+                  color: acc.color || "#0F6CBD",
+                };
                 return (
                   <div
                     key={acc.id}
@@ -518,12 +575,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         alignItems: "center",
                         justifyContent: "space-between",
                         gap: 8,
+                        flexWrap: "wrap",
                       }}
                     >
                       <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
                         <span
                           className="account-dot"
-                          style={{ width: 10, height: 10, background: acc.color }}
+                          style={{
+                            width: 12,
+                            height: 12,
+                            background: isEditingProfile ? prof.color : acc.color,
+                            flexShrink: 0,
+                          }}
                         />
                         <div style={{ minWidth: 0 }}>
                           <div style={{ fontWeight: 600 }}>{acc.displayName}</div>
@@ -537,9 +600,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           type="button"
                           className="btn-secondary"
                           style={{ height: 26, fontSize: 12 }}
-                          onClick={() =>
-                            setEditingSigAccountId(isEditingSig ? null : acc.id)
-                          }
+                          onClick={() => {
+                            setEditingSigAccountId(null);
+                            if (isEditingProfile) {
+                              setEditingProfileId(null);
+                            } else {
+                              setProfileDrafts((prev) => ({
+                                ...prev,
+                                [acc.id]: {
+                                  displayName: acc.displayName,
+                                  color: acc.color || "#0F6CBD",
+                                },
+                              }));
+                              setEditingProfileId(acc.id);
+                            }
+                          }}
+                        >
+                          <Palette size={12} />
+                          Rename &amp; color
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          style={{ height: 26, fontSize: 12 }}
+                          onClick={() => {
+                            setEditingProfileId(null);
+                            setEditingSigAccountId(isEditingSig ? null : acc.id);
+                          }}
                         >
                           <Pencil size={12} />
                           Signature
@@ -555,6 +642,146 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         )}
                       </div>
                     </div>
+
+                    {isEditingProfile && (
+                      <div
+                        style={{
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 10,
+                          padding: 10,
+                          background: "var(--bg-subtle)",
+                          borderRadius: "var(--radius-sm)",
+                        }}
+                      >
+                        <div className="form-row">
+                          <label className="form-label">Account Name</label>
+                          <input
+                            className="form-input"
+                            value={prof.displayName}
+                            onChange={(e) =>
+                              setProfileDrafts((prev) => ({
+                                ...prev,
+                                [acc.id]: { ...prof, displayName: e.target.value },
+                              }))
+                            }
+                            placeholder="e.g. Work, Personal, Family"
+                          />
+                        </div>
+
+                        <div className="form-row">
+                          <label className="form-label">Account Color</label>
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 8,
+                              flexWrap: "wrap",
+                              paddingTop: 2,
+                            }}
+                          >
+                            {ACCOUNT_COLOR_SWATCHES.map((hex) => {
+                              const selected =
+                                prof.color.toLowerCase() === hex.toLowerCase();
+                              return (
+                                <button
+                                  key={hex}
+                                  type="button"
+                                  title={hex}
+                                  aria-label={`Select color ${hex}`}
+                                  onClick={() =>
+                                    setProfileDrafts((prev) => ({
+                                      ...prev,
+                                      [acc.id]: { ...prof, color: hex },
+                                    }))
+                                  }
+                                  style={{
+                                    width: 24,
+                                    height: 24,
+                                    borderRadius: "50%",
+                                    background: hex,
+                                    border: selected
+                                      ? "2.5px solid var(--fg-primary)"
+                                      : "2px solid transparent",
+                                    boxShadow: selected
+                                      ? "0 0 0 2px var(--bg-surface) inset"
+                                      : "none",
+                                    cursor: "pointer",
+                                  }}
+                                />
+                              );
+                            })}
+                            <label
+                              title="Pick any custom color"
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: 5,
+                                fontSize: 12,
+                                color: "var(--fg-secondary)",
+                                cursor: "pointer",
+                                marginLeft: 4,
+                              }}
+                            >
+                              <input
+                                type="color"
+                                value={prof.color}
+                                onChange={(e) =>
+                                  setProfileDrafts((prev) => ({
+                                    ...prev,
+                                    [acc.id]: { ...prof, color: e.target.value },
+                                  }))
+                                }
+                                style={{
+                                  width: 26,
+                                  height: 26,
+                                  padding: 0,
+                                  border: "1px solid var(--border-strong)",
+                                  borderRadius: 4,
+                                  background: "transparent",
+                                  cursor: "pointer",
+                                }}
+                              />
+                              Custom
+                            </label>
+                          </div>
+                        </div>
+
+                        <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            style={{ height: 28, fontSize: 12 }}
+                            onClick={() => setEditingProfileId(null)}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            style={{ height: 28, fontSize: 12 }}
+                            disabled={
+                              savingProfileId === acc.id || !prof.displayName.trim()
+                            }
+                            onClick={async () => {
+                              setSavingProfileId(acc.id);
+                              try {
+                                await onUpdateAccountProfile(
+                                  acc.id,
+                                  prof.displayName.trim(),
+                                  prof.color
+                                );
+                                setEditingProfileId(null);
+                              } finally {
+                                setSavingProfileId(null);
+                              }
+                            }}
+                          >
+                            {savingProfileId === acc.id ? "Saving..." : "Save account"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {isEditingSig && (
                       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>

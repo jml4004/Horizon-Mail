@@ -144,6 +144,18 @@ pub fn update_account_signature(
 }
 
 #[tauri::command]
+pub fn update_account_profile(
+    state: State<'_, AppState>,
+    account_id: String,
+    display_name: String,
+    color: String,
+) -> Result<Account, String> {
+    state
+        .db
+        .update_account_profile(&account_id, &display_name, &color)
+}
+
+#[tauri::command]
 pub async fn sync_account(
     state: State<'_, AppState>,
     account_id: String,
@@ -302,20 +314,25 @@ pub async fn move_message(
     Ok(())
 }
 
-/// Moves a message to Trash, or permanently deletes it if already in Trash.
+/// Moves a message to Trash or permanently deletes it according to `settings.delete_behavior`
+/// (`"trash"` | `"server_permanent"` | `"local_only"`).
 /// Returns `true` if permanently deleted, `false` if moved to Deleted Items.
 #[tauri::command]
 pub async fn delete_message(
     state: State<'_, AppState>,
     message_id: String,
 ) -> Result<bool, String> {
+    let settings = state.db.get_settings()?;
+    let behavior = settings.delete_behavior.as_str();
     let detail = state.db.get_message_detail(&message_id)?;
     let current_folder = state.db.get_folder(&detail.summary.folder_id)?;
     let maybe_trash = state
         .db
         .find_folder_by_role(&detail.summary.account_id, "trash")?;
 
-    let permanent = current_folder.role == "trash" || maybe_trash.is_none();
+    let permanent = behavior == "server_permanent"
+        || current_folder.role == "trash"
+        || maybe_trash.is_none();
 
     if permanent {
         state.db.delete_message_permanently(&message_id)?;
@@ -324,6 +341,16 @@ pub async fn delete_message(
     }
 
     if let Some(uid) = detail.summary.remote_uid {
+        if behavior == "local_only" {
+            // Keep copy on server, but remember not to re-download this UID during future syncs
+            let _ = state.db.suppress_remote_uid(
+                &detail.summary.account_id,
+                &current_folder.id,
+                uid,
+            );
+            return Ok(permanent);
+        }
+
         if let Ok(secrets) = state.db.get_account_secrets(&detail.summary.account_id) {
             if secrets.account.auth_type != "demo" {
                 let token = if secrets.account.auth_type == "oauth2" {
@@ -335,6 +362,7 @@ pub async fn delete_message(
                 };
                 let src_remote = current_folder.remote_name;
                 let trash_remote = maybe_trash.map(|t| t.remote_name);
+                let msg_id_hdr = detail.summary.message_id.clone();
                 let _ = tokio::task::spawn_blocking(move || {
                     if permanent {
                         imap_client::delete_remote_message_permanently(
@@ -342,6 +370,8 @@ pub async fn delete_message(
                             token.as_deref(),
                             &src_remote,
                             uid,
+                            trash_remote.as_deref(),
+                            msg_id_hdr.as_deref(),
                         )
                     } else if let Some(dst_remote) = trash_remote {
                         imap_client::move_remote_message(
@@ -618,11 +648,12 @@ pub async fn empty_folder(
     state: State<'_, AppState>,
     folder_id: String,
 ) -> Result<usize, String> {
+    let settings = state.db.get_settings()?;
     let folder = state.db.get_folder(&folder_id)?;
     let secrets = state.db.get_account_secrets(&folder.account_id)?;
     let deleted = state.db.empty_folder(&folder_id)?;
 
-    if secrets.account.auth_type != "demo" {
+    if secrets.account.auth_type != "demo" && settings.delete_behavior != "local_only" {
         let token = if secrets.account.auth_type == "oauth2" {
             oauth::ensure_valid_access_token(&state.db, &secrets)
                 .await

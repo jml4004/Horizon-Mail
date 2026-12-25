@@ -70,6 +70,9 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         <button
           className="header-avatar"
           onClick={onOpenSettings}
+          style={
+            activeAccount?.color ? { background: activeAccount.color } : undefined
+          }
           title={
             activeAccount
               ? `${activeAccount.displayName} (${activeAccount.email})`

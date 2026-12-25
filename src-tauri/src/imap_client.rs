@@ -272,6 +272,11 @@ fn ingest_imap_fetch(
 ) -> Option<(bool, Option<MessageSummary>)> {
     let raw = fetch.body()?;
     let uid = fetch.uid;
+    if let Some(u) = uid {
+        if db.is_remote_uid_suppressed(folder_id, u).unwrap_or(false) {
+            return None;
+        }
+    }
     let flags = fetch.flags();
     let is_read = flags.iter().any(|f| matches!(f, Flag::Seen));
     let is_flagged = flags.iter().any(|f| matches!(f, Flag::Flagged));
@@ -693,12 +698,55 @@ pub fn delete_remote_message_permanently(
     oauth_token: Option<&str>,
     remote_folder: &str,
     remote_uid: u32,
+    trash_folder: Option<&str>,
+    message_id_header: Option<&str>,
 ) -> Result<(), String> {
     let mut session = connect_imap(secrets, oauth_token)?;
+    let is_gmail = secrets.account.imap_host.to_lowercase().contains("gmail")
+        || secrets.account.imap_host.to_lowercase().contains("googlemail");
+    let uid_str = remote_uid.to_string();
+
+    // On Gmail IMAP, flagging \Deleted + EXPUNGE in INBOX only archives the message
+    // into All Mail. To permanently delete from Gmail, move it to [Gmail]/Trash first
+    // and then expunge it inside Trash.
+    if is_gmail {
+        if let Some(trash_name) = trash_folder {
+            if !remote_folder.eq_ignore_ascii_case(trash_name) {
+                session
+                    .select(remote_folder)
+                    .map_err(|e| format!("Failed selecting {remote_folder}: {e}"))?;
+                if session.uid_mv(&uid_str, trash_name).is_err() {
+                    let _ = session.uid_copy(&uid_str, trash_name);
+                    let _ = session.uid_store(&uid_str, "+FLAGS.SILENT (\\Deleted)");
+                    let _ = session.expunge();
+                }
+                if let Some(mid) = message_id_header.filter(|s| !s.trim().is_empty()) {
+                    if session.select(trash_name).is_ok() {
+                        let safe_mid = mid.replace('"', "");
+                        if let Ok(uids) =
+                            session.uid_search(format!("HEADER Message-ID \"{safe_mid}\""))
+                        {
+                            if !uids.is_empty() {
+                                let list: String = uids
+                                    .into_iter()
+                                    .map(|u| u.to_string())
+                                    .collect::<Vec<_>>()
+                                    .join(",");
+                                let _ = session.uid_store(&list, "+FLAGS.SILENT (\\Deleted)");
+                                let _ = session.expunge();
+                            }
+                        }
+                    }
+                }
+                let _ = session.logout();
+                return Ok(());
+            }
+        }
+    }
+
     session
         .select(remote_folder)
         .map_err(|e| format!("Failed selecting {remote_folder}: {e}"))?;
-    let uid_str = remote_uid.to_string();
     let _ = session.uid_store(&uid_str, "+FLAGS.SILENT (\\Deleted)");
     let _ = session.expunge();
     let _ = session.logout();

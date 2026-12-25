@@ -33,6 +33,7 @@ let settingsStore: AppSettings = {
   swipeLeftAction: "delete",
   swipeRightAction: "toggle_read",
   biometricLockEnabled: false,
+  deleteBehavior: "trash",
   microsoftClientId: "",
   microsoftTenantId: "common",
   googleClientId: "",
@@ -256,6 +257,17 @@ export const browserFallbackApi = {
     const acc = accountsStore.find((a) => a.id === accountId);
     if (acc) acc.signatureHtml = signatureHtml;
   },
+  updateAccountProfile: async (
+    accountId: string,
+    displayName: string,
+    color: string
+  ): Promise<Account> => {
+    const acc = accountsStore.find((a) => a.id === accountId);
+    if (!acc) throw new Error("Account not found.");
+    acc.displayName = displayName.trim() || acc.displayName;
+    acc.color = color || acc.color;
+    return { ...acc };
+  },
   syncAccount: async (accountId: string): Promise<SyncResult> => ({
     accountId,
     newMessages: 0,
@@ -392,7 +404,10 @@ export const browserFallbackApi = {
   deleteMessage: async (messageId: string): Promise<boolean> => {
     const found = messagesStore.find((m) => m.detail.summary.id === messageId);
     if (!found) return false;
-    if (found.detail.summary.folderId === "f-trash") {
+    if (
+      settingsStore.deleteBehavior === "server_permanent" ||
+      found.detail.summary.folderId === "f-trash"
+    ) {
       messagesStore = messagesStore.filter((m) => m.detail.summary.id !== messageId);
       return true;
     }
@@ -555,8 +570,8 @@ export const browserFallbackApi = {
     window.open(url, "_blank", "noopener,noreferrer");
   },
   checkForUpdates: async (): Promise<UpdateCheckResult> => ({
-    currentVersion: "0.1.0",
-    latestVersion: "0.1.0",
+    currentVersion: "1.0.1",
+    latestVersion: "1.0.1",
     hasUpdate: false,
     releaseUrl: "https://github.com/jml4004/Horizon-Mail/releases",
     releaseNotes: "Preview mode",

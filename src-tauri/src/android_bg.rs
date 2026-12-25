@@ -183,21 +183,33 @@ pub fn handle_notification_action(
             Ok("read".to_string())
         }
         "delete" => {
+            let settings = db.get_settings()?;
+            let behavior = settings.delete_behavior.as_str();
             let maybe_trash = db.find_folder_by_role(&detail.summary.account_id, "trash")?;
-            let permanent = current_folder.role == "trash" || maybe_trash.is_none();
+            let permanent = behavior == "server_permanent"
+                || current_folder.role == "trash"
+                || maybe_trash.is_none();
             if permanent {
                 db.delete_message_permanently(message_id)?;
             } else if let Some(ref trash) = maybe_trash {
                 db.move_message(message_id, &trash.id)?;
             }
             if let Some(uid) = detail.summary.remote_uid {
-                if secrets.account.auth_type != "demo" {
+                if behavior == "local_only" {
+                    let _ = db.suppress_remote_uid(
+                        &detail.summary.account_id,
+                        &current_folder.id,
+                        uid,
+                    );
+                } else if secrets.account.auth_type != "demo" {
                     if permanent {
                         let _ = imap_client::delete_remote_message_permanently(
                             &secrets,
                             token.as_deref(),
                             &current_folder.remote_name,
                             uid,
+                            maybe_trash.as_ref().map(|t| t.remote_name.as_str()),
+                            detail.summary.message_id.as_deref(),
                         );
                     } else if let Some(trash) = maybe_trash {
                         let _ = imap_client::move_remote_message(

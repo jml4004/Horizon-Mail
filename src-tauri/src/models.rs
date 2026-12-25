@@ -250,6 +250,10 @@ fn default_swipe_right() -> String {
     "toggle_read".to_string()
 }
 
+fn default_delete_behavior() -> String {
+    "trash".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -269,6 +273,8 @@ pub struct AppSettings {
     pub swipe_right_action: String, // "toggle_read" | "archive" | "delete" | "flag" | "none"
     #[serde(default)]
     pub biometric_lock_enabled: bool,
+    #[serde(default = "default_delete_behavior")]
+    pub delete_behavior: String, // "trash" | "server_permanent" | "local_only"
     pub microsoft_client_id: String,
     pub microsoft_tenant_id: String,
     pub google_client_id: String,

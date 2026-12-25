@@ -145,7 +145,7 @@ export const FolderSidebar: React.FC<FolderSidebarProps> = ({
               <div
                 className="folder-account-header"
                 onClick={() => toggleAccount(account.id)}
-                title={account.email}
+                title={`${account.displayName} (${account.email})`}
               >
                 <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flex: 1 }}>
                   {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
@@ -160,7 +160,7 @@ export const FolderSidebar: React.FC<FolderSidebarProps> = ({
                       whiteSpace: "nowrap",
                     }}
                   >
-                    {account.email}
+                    {account.displayName || account.email}
                   </span>
                 </div>
                 <button

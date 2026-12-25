@@ -182,6 +182,7 @@ export interface SaveContactInput {
 }
 
 export type SwipeAction = "delete" | "archive" | "toggle_read" | "flag" | "none";
+export type DeleteBehavior = "trash" | "server_permanent" | "local_only";
 
 export interface AppSettings {
   theme: "light" | "dark" | string;
@@ -194,6 +195,7 @@ export interface AppSettings {
   swipeLeftAction: SwipeAction | string;
   swipeRightAction: SwipeAction | string;
   biometricLockEnabled: boolean;
+  deleteBehavior: DeleteBehavior | string;
   microsoftClientId: string;
   microsoftTenantId: string;
   googleClientId: string;

@@ -37,6 +37,8 @@ const tauriApi = {
     invoke<void>("delete_account", { accountId }),
   updateAccountSignature: (accountId: string, signatureHtml: string) =>
     invoke<void>("update_account_signature", { accountId, signatureHtml }),
+  updateAccountProfile: (accountId: string, displayName: string, color: string) =>
+    invoke<Account>("update_account_profile", { accountId, displayName, color }),
   syncAccount: (accountId: string) =>
     invoke<SyncResult>("sync_account", { accountId }),
 
