@@ -59,6 +59,8 @@ const tauriApi = {
     invoke<MessageDetail[]>("get_thread_messages", { accountId, threadId }),
   getAttachmentData: (attachmentId: string) =>
     invoke<[string, string, string]>("get_attachment_data", { attachmentId }),
+  saveAttachmentToDownloads: (attachmentId: string) =>
+    invoke<string>("save_attachment_to_downloads", { attachmentId }),
   getMessageAttachments: (messageId: string) =>
     invoke<AttachmentPayload[]>("get_message_attachments", { messageId }),
   updateMessageFlags: (

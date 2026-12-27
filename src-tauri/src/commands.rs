@@ -7,10 +7,11 @@ use crate::models::{
 };
 use crate::oauth;
 use crate::smtp_client;
+use base64::Engine;
 use chrono::{Duration, Utc};
 use serde_json::Value;
 use std::sync::Arc;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use uuid::Uuid;
 
@@ -216,6 +217,76 @@ pub fn get_attachment_data(
     attachment_id: String,
 ) -> Result<(String, String, String), String> {
     state.db.get_attachment_content(&attachment_id)
+}
+
+#[tauri::command]
+pub fn save_attachment_to_downloads(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    attachment_id: String,
+) -> Result<String, String> {
+    let (raw_name, _mime, b64) = state.db.get_attachment_content(&attachment_id)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .map_err(|e| format!("Failed decoding attachment data: {e}"))?;
+
+    let safe_name: String = raw_name
+        .replace('\\', "/")
+        .rsplit('/')
+        .next()
+        .unwrap_or("attachment")
+        .trim()
+        .trim_start_matches('.')
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' ' | '(' | ')') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(180)
+        .collect();
+    let final_name = if safe_name.is_empty() {
+        "attachment".to_string()
+    } else {
+        safe_name
+    };
+
+    let download_dir = app
+        .path()
+        .download_dir()
+        .or_else(|_| app.path().document_dir())
+        .or_else(|_| app.path().app_data_dir())
+        .map_err(|e| format!("Unable to resolve Downloads directory: {e}"))?;
+    std::fs::create_dir_all(&download_dir)
+        .map_err(|e| format!("Unable to create Downloads directory: {e}"))?;
+
+    let mut target = download_dir.join(&final_name);
+    if target.exists() {
+        let stem = std::path::Path::new(&final_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("attachment");
+        let ext = std::path::Path::new(&final_name)
+            .extension()
+            .and_then(|s| s.to_str());
+        for idx in 1..1000 {
+            let candidate = match ext {
+                Some(e) => format!("{stem} ({idx}).{e}"),
+                None => format!("{stem} ({idx})"),
+            };
+            let p = download_dir.join(candidate);
+            if !p.exists() {
+                target = p;
+                break;
+            }
+        }
+    }
+
+    std::fs::write(&target, &bytes)
+        .map_err(|e| format!("Failed writing attachment to {}: {e}", target.display()))?;
+    Ok(target.to_string_lossy().to_string())
 }
 
 #[tauri::command]

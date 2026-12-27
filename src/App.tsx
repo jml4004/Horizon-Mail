@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Folder as FolderIcon, PenSquare, X } from "lucide-react";
-import { mailApi } from "./api/client";
+import { isTauriRuntime, mailApi } from "./api/client";
 import { AddAccountModal } from "./components/AddAccountModal";
 import { AppRail } from "./components/AppRail";
 import { CalendarView } from "./components/CalendarView";
@@ -1145,6 +1145,60 @@ export const App: React.FC = () => {
   const handleDownloadAttachment = useCallback(
     async (att: AttachmentMeta) => {
       try {
+        const androidBridge = (
+          window as unknown as {
+            HorizonAndroid?: {
+              saveToDownloads?: (
+                filename: string,
+                mimeType: string,
+                base64Data: string
+              ) => string;
+              openDownloadedUri?: (uriString: string, mimeType: string) => boolean;
+            };
+          }
+        ).HorizonAndroid;
+
+        // 1. Android WebView -> Native MediaStore.Downloads (visible in Android Files / Downloads)
+        if (androidBridge?.saveToDownloads) {
+          const [filename, mimeType, b64] = await mailApi.getAttachmentData(att.id);
+          const rawRes = androidBridge.saveToDownloads(filename, mimeType, b64);
+          const parsed = JSON.parse(rawRes) as {
+            ok?: boolean;
+            displayPath?: string;
+            uri?: string;
+            error?: string;
+          };
+          if (!parsed.ok) {
+            throw new Error(parsed.error || "Could not save file to Downloads.");
+          }
+          const savedLabel = parsed.displayPath || `Downloads/${filename}`;
+          if (parsed.uri && androidBridge.openDownloadedUri) {
+            const uri = parsed.uri;
+            showToast(`Saved to ${savedLabel}`, {
+              undoLabel: "Open",
+              durationMs: 6000,
+              onUndo: () => {
+                const opened = androidBridge.openDownloadedUri?.(uri, mimeType);
+                if (!opened) {
+                  showToast("File saved in Downloads. Open it from your Files app.");
+                }
+              },
+            });
+          } else {
+            showToast(`Saved to ${savedLabel}`);
+          }
+          return;
+        }
+
+        // 2. Desktop Tauri (Windows / macOS / Linux) -> Native Downloads folder
+        if (isTauriRuntime()) {
+          const savedPath = await mailApi.saveAttachmentToDownloads(att.id);
+          const shortName = savedPath.split(/[/\\]/).pop() || att.filename;
+          showToast(`Saved ${shortName} to Downloads`);
+          return;
+        }
+
+        // 3. Browser preview fallback
         const [filename, mimeType, b64] = await mailApi.getAttachmentData(att.id);
         const binary = atob(b64);
         const bytes = new Uint8Array(binary.length);
@@ -1162,7 +1216,7 @@ export const App: React.FC = () => {
         URL.revokeObjectURL(url);
         showToast(`Downloaded ${filename}`);
       } catch (err) {
-        showToast(`Download failed: ${String(err)}`);
+        showToast(`Download failed: ${String(err)}`, { durationMs: 5500 });
       }
     },
     [showToast]

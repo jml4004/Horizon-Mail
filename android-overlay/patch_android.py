@@ -79,11 +79,15 @@ if changed:
 proguard = ANDROID_APP_DIR / "horizon-mail-proguard.pro"
 proguard.write_text(
     """-keep class com.horizonmail.desktop.MainActivity { *; }
+-keep class com.horizonmail.desktop.AndroidDownloadBridge { *; }
 -keep class com.horizonmail.desktop.MailSyncWorker { *; }
 -keep class com.horizonmail.desktop.NotificationActionReceiver { *; }
 -keep class com.horizonmail.desktop.BootReceiver { *; }
 -keep class androidx.work.** { *; }
 -keep class androidx.biometric.** { *; }
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
 -keepclasseswithmembernames class * {
     native <methods>;
 }

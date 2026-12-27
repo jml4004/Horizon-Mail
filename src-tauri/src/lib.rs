@@ -52,6 +52,7 @@ pub fn run() {
             commands::get_message_detail,
             commands::get_thread_messages,
             commands::get_attachment_data,
+            commands::save_attachment_to_downloads,
             commands::get_message_attachments,
             commands::update_message_flags,
             commands::move_message,

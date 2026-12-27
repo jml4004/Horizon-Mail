@@ -379,6 +379,10 @@ export const browserFallbackApi = {
     throw new Error("Attachment not found");
   },
 
+  saveAttachmentToDownloads: async (_attachmentId: string): Promise<string> => {
+    throw new Error("Native Downloads save requires Tauri runtime.");
+  },
+
   getMessageAttachments: async (messageId: string): Promise<AttachmentPayload[]> => {
     const found = messagesStore.find((m) => m.detail.summary.id === messageId);
     return found ? Object.values(found.attachmentPayloads) : [];
